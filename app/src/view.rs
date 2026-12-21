@@ -2209,6 +2209,9 @@ where
         Color::TRANSPARENT
     };
     let pill_hover = if f.selected { pill } else { t.hover };
+    // Same hairline outline as the Reset ghost button, so the selected fader
+    // reads as a highlighted control rather than a tinted track.
+    let pill_border = if f.selected { t.border } else { Color::TRANSPARENT };
     // A column so items_center() centres the fader visual horizontally in the column.
     let area = col()
         .key(f.key)
@@ -2224,7 +2227,7 @@ where
         .on_drag(on_drag)
         .on_double_press_tx(on_double)
         .on_step(on_step)
-        .child(fader_visual(f.norm, p, knob_fill, fill, pill, pill_hover));
+        .child(fader_visual(f.norm, p, knob_fill, fill, pill, pill_hover, pill_border));
     col()
         .key(format!("{}-col", f.key))
         .grow(1.0)
@@ -2255,7 +2258,15 @@ where
         )
 }
 
-fn fader_visual(norm: f32, p: Paint, knob_fill: Color, fill_color: Color, pill: Color, pill_hover: Color) -> El {
+fn fader_visual(
+    norm: f32,
+    p: Paint,
+    knob_fill: Color,
+    fill_color: Color,
+    pill: Color,
+    pill_hover: Color,
+    pill_border: Color,
+) -> El {
     let t = p.c;
     let w = FADER_VISUAL_W;
     let travel = FADER_H - FADER_KNOB_H;
@@ -2277,6 +2288,7 @@ fn fader_visual(norm: f32, p: Paint, knob_fill: Color, fill_color: Color, pill: 
         .h(FADER_H)
         .radius(14.0)
         .fill(pill)
+        .border(p.hair, pill_border)
         .hover(pill_hover)
         .motion(motion::SNAPPY)
         .a11y_hidden()

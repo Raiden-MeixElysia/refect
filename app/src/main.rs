@@ -2147,10 +2147,14 @@ mod tests {
         click(&mut rt, &format!("preset-{hd}"));
         click(&mut rt, "dock-settings");
         click(&mut rt, "settings-tab-presets");
-        assert!(rt.find("setting-autoload-link").is_some());
-        click(&mut rt, "setting-autoload-link");
+        assert!(rt.find("setting-autoload").is_some());
+        click(&mut rt, "setting-autoload");
         assert_eq!(rt.state.autoload.get("speaker").map(String::as_str), Some("Sennheiser HD 600"));
-        assert!(rt.find("setting-autoload-unlink").is_some());
+        // The same switch turns autoload off again for the current output.
+        click(&mut rt, "setting-autoload");
+        assert!(rt.state.autoload.is_empty());
+        click(&mut rt, "setting-autoload");
+        assert_eq!(rt.state.autoload.get("speaker").map(String::as_str), Some("Sennheiser HD 600"));
         // Selecting another preset leaves the link, and switching to speaker applies it.
         let akg = idx(&rt, "AKG K371");
         click(&mut rt, "dock-eq");

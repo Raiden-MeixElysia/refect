@@ -30,7 +30,7 @@ Live control (talks to the running Refect):
   reset                          Discard edits to the current preset
   preamp <db>                    Set preamp gain (-24..24 dB)
   auto-preamp [on|off]           Trim preamp automatically to keep peaks at 0 dB
-  autoload [<preset>|off|clear]  Link a preset to the current output, unlink or clear
+  autoload [<preset>|off|clear]  Autoload a preset for the current output, turn off or clear
   band <1-10> [--freq Hz] [--gain dB] [--q Q] [--type kind]
                                  Edit one band (kinds: off bell lo-shelf hi-shelf
                                  lo-pass hi-pass bandpass notch allpass)
@@ -583,7 +583,7 @@ fn main() {
                             })
                             .collect::<Vec<_>>()
                             .join("\n"),
-                        _ => "No autoload links.".to_string(),
+                        _ => "No autoloaded presets.".to_string(),
                     };
                     return Ok((json!({"autoload": links, "output": s["output"]}), human));
                 }

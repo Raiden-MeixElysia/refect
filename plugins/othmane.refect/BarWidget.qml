@@ -25,9 +25,13 @@ Panel {
   property string errorText: ""
   property var status: null
 
-  // The panel is 312 of its own units wide. "size" scales it in percent.
+  // "size" scales the popup in percent. The card is 352 shell units wide,
+  // while Body lays out against 384 of its own units: a slightly bigger card
+  // with slightly smaller text and controls inside.
   readonly property real unit: Style.effectiveSpacingScale
     * Math.max(80, Math.min(140, Number(setting("size", 108)) || 108)) / 100
+  readonly property real panelWidth: 352
+  readonly property real bodyWidth: 384
 
   // Palette, corner radius, font and dither tone resolved by the running app.
   readonly property var appearance: status && status.appearance ? status.appearance : null
@@ -99,8 +103,10 @@ Panel {
     else if (action === "output") run(["output", String(value)])
     else if (action === "preset") run(["preset", String(value)])
     else if (action === "autoload") {
-      if (linkedPreset) run(["autoload", "off"])
-      else if (preset && preset.name) run(["autoload", String(preset.name)])
+      var name = preset && preset.name ? String(preset.name) : ""
+      if (!name) return
+      if (linkedPreset && linkedPreset === name) run(["autoload", "off"])
+      else run(["autoload", name])
     }
   }
 
@@ -200,15 +206,15 @@ Panel {
     focusTarget: panel.loadedContent
     readonly property real sides: Border.left(borderSpec) + Border.right(borderSpec)
     readonly property real inner: Math.max(0, Style.cornerRadius - Math.max(Border.left(borderSpec), Border.top(borderSpec)))
-    contentWidth: panel.fittedContentWidth(Math.round(312 * root.unit) + sides)
+    contentWidth: panel.fittedContentWidth(Math.round(root.panelWidth * root.unit) + sides)
     contentHeight: panel.fittedContentHeight(panel.loadedContent
       ? panel.loadedContent.implicitHeight
-      : Math.round(560 * root.unit))
+      : Math.round(600 * root.unit))
 
     content: Body {
       id: body
       anchors.fill: parent
-      u: width / 312
+      u: Math.max(0.4, width / root.bodyWidth)
       strings: strings
       status: root.status
       appearance: root.appearance

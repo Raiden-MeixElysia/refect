@@ -67,7 +67,7 @@ fn main() {
     let out = std::process::Command::new("pactl").args(["list", "short", "source-outputs"]).output().expect("pactl");
     println!("--- source-outputs ---\n{}", String::from_utf8_lossy(&out.stdout));
 
-    let mut measure = |preset: Preset| -> f32 {
+    let measure = |preset: Preset| -> f32 {
         h.set_preset(&preset);
         std::thread::sleep(Duration::from_millis(200));
         let mut child = std::process::Command::new("paplay")

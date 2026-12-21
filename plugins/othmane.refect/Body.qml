@@ -5,7 +5,9 @@ import QtQuick.Shapes
 // with an ordered-dither gradient behind the header instead of a picture.
 // Colours, corner softness, typography and dither tone follow the running
 // app's resolved appearance; the Local AI palette is the offline fallback.
-// Every length is in Refect panel units (312 wide), times `u`.
+// Every length is in Refect panel units, times `u`. The card is laid out at
+// 384 units wide, while BarWidget gives it 352 shell units, so the popup is
+// roomier without scaling its text and controls up.
 FocusScope {
   id: body
   focus: true
@@ -104,8 +106,9 @@ FocusScope {
     var state = bypassed ? body.t("status.bypassed", "Bypassed") : body.t("status.on", "On")
     return group ? group + " · " + state : state
   }
-  readonly property string autoloadLine: String(body.t("autoload.current", "Autoload: %1"))
-    .replace("%1", linkedPreset || body.t("autoload.none", "none"))
+  // True when the open preset is the one autoloaded for the selected output.
+  readonly property bool autoloadOn: !!preset && linkedPreset !== ""
+    && linkedPreset === String(preset.name)
 
   signal act(string action, string value)
   signal dismissed()
@@ -118,7 +121,7 @@ FocusScope {
     return fallback !== undefined ? fallback : key
   }
 
-  implicitWidth: Math.round(312 * u)
+  implicitWidth: Math.round(384 * u)
   implicitHeight: Math.round(Math.max(480 * u, column.height + 118 * u))
 
   FontLoader { id: hanken; source: Qt.resolvedUrl("fonts/hanken.woff2") }
@@ -562,23 +565,24 @@ FocusScope {
 
       Item { width: 1; height: 14 * body.u }
 
-      Row {
-        id: quickRow
+      // Full-width rows keep both labels readable at every spacing scale and
+      // in longer translations; the switches sit on a consistent right edge.
+      Column {
+        id: quickRows
         width: parent.width
-        height: 40 * body.u
-        spacing: 8 * body.u
+        spacing: 6 * body.u
 
         ToggleTile {
-          width: (quickRow.width - quickRow.spacing) / 2
-          height: quickRow.height
+          width: quickRows.width
+          height: 38 * body.u
           label: body.t("autoPreamp", "Auto preamp")
           on: body.autoPreamp
           action: "auto-preamp"
           interactive: body.interactive
         }
         ToggleTile {
-          width: (quickRow.width - quickRow.spacing) / 2
-          height: quickRow.height
+          width: quickRows.width
+          height: 38 * body.u
           label: body.t("output.auto", "Auto output")
           on: body.autoOutput
           action: "auto-output"
@@ -852,46 +856,15 @@ FocusScope {
 
       Item { width: 1; height: 8 * body.u }
 
-      Item {
+      // Autoload is a plain switch like the two quick controls above: on means
+      // the open preset loads whenever the selected output becomes active.
+      ToggleTile {
         width: parent.width
-        height: 30 * body.u
-        T {
-          anchors.left: parent.left
-          anchors.right: autoBtn.left
-          anchors.rightMargin: 8 * body.u
-          anchors.verticalCenter: parent.verticalCenter
-          text: body.autoloadLine
-          px: 12
-          color: body.linkedPreset !== "" ? body.cText : body.cMuted
-        }
-        Rectangle {
-          id: autoBtn
-          anchors.right: parent.right
-          anchors.verticalCenter: parent.verticalCenter
-          width: autoLabel.implicitWidth + 20 * body.u
-          height: 28 * body.u
-          radius: body.rr(6)
-          color: autoTap.containsMouse && autoTap.enabled ? body.cSurface : "transparent"
-          border.width: body.hair
-          border.color: body.cLine
-          opacity: body.canLink ? 1 : 0.45
-          Behavior on color { ColorAnimation { duration: body.reduceMotion ? 0 : 90 } }
-          T {
-            id: autoLabel
-            anchors.centerIn: parent
-            text: body.linkedPreset !== ""
-              ? body.t("autoload.unlink", "Unlink")
-              : body.t("autoload.link", "Link preset")
-            px: 12
-            w: 500
-          }
-          Tap {
-            id: autoTap
-            anchors.fill: parent
-            action: "autoload"
-            enabled: body.canLink
-          }
-        }
+        height: 38 * body.u
+        label: body.t("autoload.toggle", "Autoload this preset")
+        on: body.autoloadOn
+        action: "autoload"
+        interactive: body.canLink
       }
 
       Item { width: 1; height: 6 * body.u }

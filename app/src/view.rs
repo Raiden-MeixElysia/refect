@@ -623,7 +623,7 @@ fn sidebar(s: &Refect, p: Paint) -> El {
             format!("Nothing matches \"{}\" in this view.", s.query.text.trim())
         } else {
             match s.preset_filter {
-                PresetFilter::InUse => "No presets are in use yet. Open one or link a preset to an output in Settings › Presets.".to_string(),
+                PresetFilter::InUse => "No presets are in use yet. Open one or turn on Autoload for an output in Settings › Presets.".to_string(),
                 PresetFilter::Mine => "No saved presets yet. Use New preset to build one or import a JSON preset file.".to_string(),
                 PresetFilter::AutoEq => "No bundled AutoEQ presets are available.".to_string(),
                 PresetFilter::All => "Use New preset to build one, or import a JSON preset file.".to_string(),
@@ -3666,19 +3666,40 @@ fn preset_rows(s: &Refect, p: Paint) -> Vec<El> {
     let t = p.c;
     let count = format!("{} presets", s.entries.len());
     let output = output_label_of(s, &s.output);
+    let opened = s.preset.name.as_str();
     let linked = s.autoload.get(&s.output).cloned();
-    let autoload_control = match linked {
-        Some(name) => row()
-            .key("setting-autoload-control")
-            .gap(8.0)
-            .center_y()
-            .child(setting_status("setting-autoload-linked", &name, t.ok, p))
-            .child(ghost_button("setting-autoload-unlink", "Unlink", p, |s, tx| s.unlink_current_output(tx))),
-        None => setting_button("setting-autoload-link", "Link current preset", p, |s, tx| s.link_current_output(tx)),
+    // The switch describes the open preset for this output: on means the
+    // current output autoloads it. Turning it on replaces any other preset
+    // already autoloaded for that output; turning it off clears the pairing.
+    let autoload_on = linked
+        .as_deref()
+        .is_some_and(|name| name.eq_ignore_ascii_case(opened));
+    let autoload_desc = match linked.as_deref() {
+        Some(name) if autoload_on => format!(
+            "Autoloads {} when this output becomes the active playback device.",
+            name
+        ),
+        Some(name) => format!(
+            "This output autoloads {name}. Turn on to autoload the open preset ({opened}) instead."
+        ),
+        None => format!(
+            "Load the open preset ({opened}) automatically when this output becomes the active playback device."
+        ),
     };
+    let autoload_control = switch("setting-autoload", "Autoload open preset", autoload_on, p, |s, tx| {
+        let on = s
+            .autoload
+            .get(&s.output)
+            .is_some_and(|name| name.eq_ignore_ascii_case(&s.preset.name));
+        if on {
+            s.unlink_current_output(tx);
+        } else {
+            s.link_current_output(tx);
+        }
+    });
     let link_count = s.autoload.len();
     let links_desc = if link_count == 0 {
-        "No output has a linked preset yet.".to_string()
+        "No output has an autoloaded preset yet.".to_string()
     } else {
         let mut pairs: Vec<String> = s
             .autoload
@@ -3694,7 +3715,7 @@ fn preset_rows(s: &Refect, p: Paint) -> Vec<El> {
     let links_control = if link_count == 0 {
         setting_value("setting-autoload-none", "None", t.muted)
     } else {
-        ghost_button("setting-autoload-clear", "Clear links", p, |s, tx| s.clear_autoload(tx))
+        ghost_button("setting-autoload-clear", "Clear all", p, |s, tx| s.clear_autoload(tx))
     };
     let current_entry = s.current.and_then(|i| s.entries.get(i));
     let current_desc = match current_entry {
@@ -3750,13 +3771,13 @@ fn preset_rows(s: &Refect, p: Paint) -> Vec<El> {
         setting_row(
             "autoload",
             &format!("Autoload for {output}"),
-            "Load a preset automatically when this output becomes the active playback device.",
+            &autoload_desc,
             autoload_control,
             p,
         ),
         setting_row(
             "autoload-links",
-            "Output links",
+            "Autoloaded outputs",
             &links_desc,
             links_control,
             p,

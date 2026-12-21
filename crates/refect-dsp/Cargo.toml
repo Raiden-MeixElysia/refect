@@ -1,0 +1,10 @@
+[package]
+name = "refect-dsp"
+description = "Biquad EQ math, response curves and preset formats for Refect"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

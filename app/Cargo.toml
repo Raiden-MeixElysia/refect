@@ -1,0 +1,12 @@
+[package]
+name = "refect"
+description = "Refect: a parametric equalizer with a PipeWire engine and a Rune interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rune = { workspace = true, features = ["native-file-dialog"] }
+refect-dsp = { path = "../crates/refect-dsp" }
+refect-audio = { path = "../crates/refect-audio" }
+serde_json = { workspace = true }

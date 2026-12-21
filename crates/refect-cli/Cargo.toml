@@ -1,0 +1,10 @@
+[package]
+name = "refect-cli"
+description = "Command-line control and preset tool for Refect"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+refect-dsp = { path = "../refect-dsp" }
+serde_json = { workspace = true }

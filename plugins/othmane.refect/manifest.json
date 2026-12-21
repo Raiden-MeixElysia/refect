@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "othmane.refect",
+  "name": "Refect",
+  "version": "1.2.0",
+  "author": "othmane",
+  "license": "MIT",
+  "description": "Quick controls for the Refect equalizer",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Refect",
+    "description": "Pick a preset, toggle bypass, auto preamp and autoload, and switch or auto-follow outputs without opening the Refect window",
+    "category": "Audio",
+    "defaultSection": "right",
+    "allowMultiple": false
+  }
+}

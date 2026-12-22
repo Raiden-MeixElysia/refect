@@ -1,0 +1,79 @@
+# Omarchy bar plugin
+
+`plugins/othmane.refect` adds Refect to the Omarchy bar: a compact mark that opens a
+popup with the current preset, quick preset switching, bypass, auto preamp, output
+selection, auto-output following, and autoload linking. It shares the app's look and
+appearance settings.
+
+![Plugin bar mark](images/plugin-bar.png)
+
+## Install
+
+`./install.sh` detects Omarchy (via `/usr/share/omarchy`, `OMARCHY_PATH` or an
+`omarchy` command), copies the plugin to
+`~/.config/omarchy/plugins/othmane.refect`, runs `omarchy plugin validate`, enables it
+on the right side of the bar, and restarts the shell. On systems without Omarchy the
+plugin step is skipped and the standalone app and CLI are still installed.
+
+Manual install:
+
+```sh
+rm -rf ~/.config/omarchy/plugins/othmane.refect
+cp -R plugins/othmane.refect ~/.config/omarchy/plugins/othmane.refect
+omarchy plugin validate ~/.config/omarchy/plugins/othmane.refect
+omarchy plugin enable othmane.refect right
+omarchy-restart-shell
+```
+
+Omarchy disables QML hot reload, so after changing plugin files always run
+`omarchy-restart-shell` to load the new code. Preview the bar widget with:
+
+```sh
+omarchy agent look plugin plugins/othmane.refect --out plugin-preview.png
+```
+
+## How it stays in sync
+
+- **Command channel**: actions call `refect-cli --json <args>`; the widget parses the
+  same envelope as the CLI and updates its status from the reply.
+- **Instant status mirror**: the app rewrites `$XDG_CACHE_HOME/refect/status.json`
+  atomically after state changes. While open, the widget watches that file
+  (`FileView` with `watchChanges`), so preset/output/bypass changes in the app appear
+  immediately instead of waiting for the 4-second fallback timer.
+- **Appearance**: `status.appearance` carries the resolved palette, corner factor,
+  font, text scale, reduced-motion flag and selected extra theme, so the popup matches
+  the app in every color scheme (System, Dark, Light, Omarchy) and extra theme. When the
+  app is offline, the popup falls back to its dark Local-AI-style palette.
+- **Settings and theme changes**: the widget also watches
+  `~/.config/refect/settings.json` and
+  `~/.local/state/omarchy/current/theme/colors.toml` and refreshes status when they
+  change.
+- **Compact look**: the popup uses an ordered-dither header backdrop, thin icon buttons,
+  borderless icon pills with shadow rather than outlines, and the app's rounded corners
+  and font choices. A compact layout keeps the popup short; lists scroll when needed.
+
+## Controls
+
+- **Bar button**: left click toggles the popup; right click refreshes and closes;
+  the mark turns the urgent color while bypass is active. Tooltip shows the active
+  preset and bypass state.
+- **Preset rows**: click to select an installed preset (AutoEQ entries appear only after
+  they are installed in the app's Preset library; saved My presets always appear).
+  The edited marker mirrors the app.
+- **Bypass / Auto preamp / Auto output**: switches matching the app settings.
+- **Outputs**: choose the equalized hardware output; **Output auto** follows the system
+  default as hardware changes.
+- **Autoload**: link the current preset to the current output, or unlink it.
+- **Open Refect**: launches or focuses the app (`refect-cli open`).
+
+## Requirements and troubleshooting
+
+- The app must be built and `refect-cli` on `PATH` (the installer puts both in
+  `~/.local/bin`).
+- If the popup shows offline, make sure Refect is running
+  (`refect-cli status`) and that `refect-cli --json status` works from a terminal.
+- If the plugin shows stale QML after an update, run `omarchy-restart-shell`.
+- If validation fails, run `omarchy plugin validate` with the plugin directory and fix
+  the reported QML errors before restarting the shell.
+- The app and plugin share one source of truth: `settings.json` + the running app's
+  status. Avoid editing `status.json` by hand; it is an atomic cache.

@@ -24,6 +24,17 @@ Panel {
   property bool pendingRefresh: false
   property string errorText: ""
   property var status: null
+  // Last status JSON seen, so identical refresh polls don't replace status and
+  // reset every list/scroll position bound through Body.
+  property string lastStatusRaw: ""
+  readonly property string configDir: Quickshell.env("XDG_CONFIG_HOME")
+    || (Quickshell.env("HOME") + "/.config")
+  readonly property string cacheDir: Quickshell.env("XDG_CACHE_HOME")
+    || (Quickshell.env("HOME") + "/.cache")
+  readonly property string stateDir: Quickshell.env("XDG_STATE_HOME")
+    || (Quickshell.env("HOME") + "/.local/state")
+  // The running app mirrors the CLI status envelope here whenever state changes.
+  readonly property string statusFile: root.cacheDir + "/refect/status.json"
 
   // "size" scales the popup in percent. The card is 352 shell units wide,
   // while Body lays out against 384 of its own units: a slightly bigger card
@@ -38,7 +49,6 @@ Panel {
   readonly property var preset: status && status.preset ? status.preset : null
   readonly property var outputs: status && Array.isArray(status.outputs) ? status.outputs : []
   readonly property bool bypassed: status ? status.bypass === true : false
-  readonly property bool autoPreamp: status ? status.auto_preamp === true : false
   readonly property bool autoOutput: status ? status.auto_output !== false : true
   readonly property var autoload: status && status.autoload ? status.autoload : ({})
   readonly property string selectedOutput: status && status.output ? String(status.output) : ""
@@ -78,7 +88,11 @@ Panel {
       envelope = null
     }
     if (envelope && envelope.ok === true && envelope.data) {
-      status = envelope.data
+      var raw = (text || "").trim()
+      if (raw !== lastStatusRaw) {
+        lastStatusRaw = raw
+        status = envelope.data
+      }
       errorText = ""
       loaded = true
       return
@@ -87,6 +101,7 @@ Panel {
       errorText = envelope && envelope.error ? String(envelope.error) : strings.t("error.unknown")
     } else if (!loaded) {
       errorText = strings.t("offline")
+      lastStatusRaw = ""
       status = null
     }
   }
@@ -97,9 +112,7 @@ Panel {
     if (action === "open") { run(["open"]); root.close(); return }
     if (!status) return
     if (action === "bypass") run(["bypass", bypassed ? "off" : "on"])
-    else if (action === "auto-preamp") run(["auto-preamp", autoPreamp ? "off" : "on"])
     else if (action === "auto-output") run(["output", "auto", autoOutput ? "off" : "on"])
-    else if (action === "output-next") run(["output", "next"])
     else if (action === "output") run(["output", String(value)])
     else if (action === "preset") run(["preset", String(value)])
     else if (action === "autoload") {
@@ -118,20 +131,35 @@ Panel {
   }
 
   Component.onCompleted: refresh()
-  onOpenedChanged: if (opened) refresh()
+  onOpenedChanged: if (opened) {
+    statusWatch.reload()
+    refresh()
+  }
 
   Timer {
-    interval: 1500
+    interval: 4000
     running: root.opened
     repeat: true
     onTriggered: root.refresh()
+  }
+
+  // Instant sync: the app rewrites status.json after any state change, so the
+  // bar tooltip and open panel update immediately without a CLI round trip.
+  FileView {
+    id: statusWatch
+    path: root.statusFile
+    watchChanges: true
+    preload: false
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: root.accept(text(), true)
   }
 
   // Appearance changes are pushed as soon as the app saves settings or Omarchy
   // swaps the theme, instead of waiting for the next poll.
   FileView {
     id: settingsWatch
-    path: Quickshell.env("HOME") + "/.config/refect/settings.json"
+    path: root.configDir + "/refect/settings.json"
     watchChanges: true
     preload: false
     printErrors: false
@@ -142,7 +170,7 @@ Panel {
   }
   FileView {
     id: themeWatch
-    path: Quickshell.env("HOME") + "/.local/state/omarchy/current/theme/colors.toml"
+    path: root.stateDir + "/omarchy/current/theme/colors.toml"
     watchChanges: true
     preload: false
     printErrors: false
@@ -218,6 +246,7 @@ Panel {
       strings: strings
       status: root.status
       appearance: root.appearance
+      reduceMotion: !!(root.appearance && root.appearance.reduced_motion)
       errorText: root.errorText
       busy: root.busy
       onAct: function(action, value) { root.act(action, value) }

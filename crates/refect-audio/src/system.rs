@@ -2,6 +2,7 @@
 //! layer (pactl). Kept separate from the real-time engine so the UI can poll and drive it
 //! without locking the audio thread.
 
+use crate::SINK_NAME;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
@@ -40,6 +41,8 @@ pub struct Snapshot {
     pub outputs: Vec<OutputDevice>,
     pub apps: Vec<AppStream>,
     pub playback_sink: Option<String>,
+    /// The system default sink read before Refect re-pointed it at its own sink.
+    pub default_sink: String,
 }
 
 static CHANGES: OnceLock<Arc<AtomicU64>> = OnceLock::new();
@@ -261,7 +264,37 @@ pub fn snapshot() -> Snapshot {
         }
     }
     apps.sort_by_key(|a| a.id);
-    Snapshot { outputs, apps, playback_sink }
+    Snapshot { outputs, apps, playback_sink, default_sink: String::new() }
+}
+
+/// Background maintenance pass: read the snapshot, capture the default sink the user chose,
+/// keep Refect as the system default so new app streams are equalized, and move stray app
+/// streams onto Refect's sink. Runs off the UI thread so the PulseAudio CLI never stalls a frame.
+pub fn sync_snapshot() -> Snapshot {
+    let default_before = default_sink();
+    let mut snap = snapshot();
+    if !default_before.is_empty() && default_before != SINK_NAME {
+        let _ = set_default_sink(SINK_NAME);
+    }
+    let stray: Vec<u32> = snap
+        .apps
+        .iter()
+        .filter(|a| a.sink != SINK_NAME)
+        .map(|a| a.id)
+        .collect();
+    if !stray.is_empty() {
+        let mut moved = false;
+        for id in stray {
+            if move_sink_input(id, SINK_NAME).is_ok() {
+                moved = true;
+            }
+        }
+        if moved {
+            snap = snapshot();
+        }
+    }
+    snap.default_sink = default_before;
+    snap
 }
 
 fn volume_of(volume: &Value) -> f32 {

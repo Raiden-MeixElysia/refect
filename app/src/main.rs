@@ -9,6 +9,7 @@ mod ctl;
 mod icons;
 mod prefs;
 mod presets;
+mod theme_data;
 mod view;
 
 use prefs::{
@@ -19,7 +20,7 @@ use refect_audio::system::{self, AppStream, OutputDevice};
 use refect_audio::{Handle, Status, SINK_NAME, SPECTRUM_BARS};
 use refect_dsp::{response, Band, BandKind, Preset};
 use rune::{AppSpec, FileDialogOptions, FileDialogResult, TextEdit, Tx};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -30,6 +31,7 @@ pub enum Workspace {
     Eq,
     Bands,
     Create,
+    Catalog,
     Settings,
 }
 
@@ -108,14 +110,17 @@ pub struct Refect {
     pub apps: Vec<AppStream>,
     /// Live output spectrum levels for the visualizer.
     pub spectrum: [f32; SPECTRUM_BARS],
-    /// Monotonic timestamp (seconds) of the last system refresh in poll.
-    pub last_refresh: f64,
     pub view: Workspace,
     /// Where "Back to app" returns when leaving settings.
     pub return_to: Workspace,
     pub settings_tab: SettingsTab,
     /// Appearance choices: palette source and accent for the built-in palettes.
     pub theme_mode: ThemeMode,
+    /// Selected extra theme id, or empty for the default palette and accent.
+    pub theme_pack: String,
+    /// Whether the extra-theme dropdown is open, and its search query.
+    pub show_theme_menu: bool,
+    pub theme_query: TextEdit,
     pub accent: Accent,
     /// The Omarchy theme palette, read when Omarchy mode is selected.
     pub omarchy: Option<Omarchy>,
@@ -139,6 +144,19 @@ pub struct Refect {
     pub preset_sort: PresetSort,
     pub preset_compact: bool,
     pub show_preset_menu: bool,
+    /// Bundled AutoEQ presets installed by the user; My presets are always visible.
+    pub installed: BTreeSet<String>,
+    /// Per-preset unsaved working copies, kept while switching between presets.
+    pub drafts: BTreeMap<(Group, String), Preset>,
+    /// Search query in the preset library (catalog) workspace.
+    pub catalog_query: TextEdit,
+    /// Narrow-window sidebar drawer state and title action overflow menu.
+    pub sidebar_open: bool,
+    /// Wide-window sidebar visibility, persisted in settings.json.
+    pub sidebar_pinned: bool,
+    pub show_title_menu: bool,
+    /// Last plugin sync signature written to the state file.
+    pub last_publish: String,
     /// Follow the system default output automatically when it changes.
     pub auto_output: bool,
     /// Error from an action in the equalizer title bar (update/delete a saved preset).
@@ -155,6 +173,8 @@ pub struct Refect {
     pub changes: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
     /// Last change generation handled by `poll`.
     pub seen_change: u64,
+    /// Latest audio snapshots produced off the UI thread by the background sync worker.
+    pub snapshot_rx: Option<std::sync::mpsc::Receiver<system::Snapshot>>,
 }
 
 impl Refect {
@@ -184,11 +204,13 @@ impl Refect {
             show_outputs: false,
             apps: Vec::new(),
             spectrum: [0.0; SPECTRUM_BARS],
-            last_refresh: -1.0,
             view: Workspace::Eq,
             return_to: Workspace::Eq,
             settings_tab: SettingsTab::Audio,
             theme_mode: ThemeMode::System,
+            theme_pack: String::new(),
+            show_theme_menu: false,
+            theme_query: TextEdit::new(""),
             accent: Accent::Amber,
             omarchy: None,
             persist: false,
@@ -206,6 +228,13 @@ impl Refect {
             preset_sort: PresetSort::default(),
             preset_compact: true,
             show_preset_menu: false,
+            installed: BTreeSet::new(),
+            drafts: BTreeMap::new(),
+            catalog_query: TextEdit::new(""),
+            sidebar_open: false,
+            sidebar_pinned: true,
+            show_title_menu: false,
+            last_publish: String::new(),
             auto_output: true,
             action_error: None,
             new_name: TextEdit::new(""),
@@ -215,12 +244,36 @@ impl Refect {
             ctl: None,
             changes: None,
             seen_change: 0,
+            snapshot_rx: None,
         };
         if audio {
             s.ctl = ctl::start();
             let changes = system::change_watcher();
             s.seen_change = changes.load(std::sync::atomic::Ordering::Relaxed);
-            s.changes = Some(changes);
+            s.changes = Some(changes.clone());
+            // Keep every blocking PulseAudio/PipeWire query and route-fix off the UI thread.
+            // The worker wakes immediately on pactl subscribe events (hotplug, card profile,
+            // new app streams) and otherwise rescans a few times a second.
+            let (snap_tx, snap_rx) = std::sync::mpsc::channel();
+            s.snapshot_rx = Some(snap_rx);
+            let _ = std::thread::Builder::new()
+                .name("refect-audio-sync".into())
+                .spawn(move || loop {
+                    let snap = system::sync_snapshot();
+                    if snap_tx.send(snap).is_err() {
+                        break;
+                    }
+                    let seen = changes.load(std::sync::atomic::Ordering::Relaxed);
+                    let started = std::time::Instant::now();
+                    loop {
+                        if changes.load(std::sync::atomic::Ordering::Relaxed) != seen
+                            || started.elapsed() >= Duration::from_millis(750)
+                        {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(30));
+                    }
+                });
             let handle = Handle::spawn();
             let device = handle.device();
             s.output = device.clone();
@@ -272,10 +325,30 @@ impl Refect {
         }
     }
 
+    fn entry_key(e: &Entry) -> (Group, String) {
+        (e.group, e.preset.name.clone())
+    }
+
+    /// Keep unsaved edits of the preset we are leaving, so returning to it restores them.
+    fn stash_current_draft(&mut self) {
+        let Some(i) = self.current else { return };
+        let Some(e) = self.entries.get(i).cloned() else { return };
+        let key = Self::entry_key(&e);
+        if e.preset != self.preset {
+            self.drafts.insert(key, self.preset.clone());
+        } else {
+            self.drafts.remove(&key);
+        }
+    }
+
     fn select_entry(&mut self, i: usize) {
-        let Some(e) = self.entries.get(i) else { return };
+        let Some(e) = self.entries.get(i).cloned() else { return };
+        if self.current != Some(i) {
+            self.stash_current_draft();
+        }
+        let key = Self::entry_key(&e);
         self.current = Some(i);
-        self.preset = e.preset.clone();
+        self.preset = self.drafts.get(&key).cloned().unwrap_or_else(|| e.preset.clone());
         self.action_error = None;
         self.after_preset_change();
     }
@@ -288,14 +361,121 @@ impl Refect {
 
     pub fn select_preset(&mut self, i: usize, tx: &mut Tx) {
         self.select_entry(i);
+        self.sidebar_open = false;
+        self.show_title_menu = false;
         tx.instant();
     }
 
     /// Restore the selected preset's original values, discarding edits to the working copy.
     pub fn reset_preset(&mut self, tx: &mut Tx) {
         if let Some(i) = self.current {
-            self.select_entry(i);
+            if let Some(e) = self.entries.get(i).cloned() {
+                self.drafts.remove(&Self::entry_key(&e));
+                self.current = Some(i);
+                self.preset = e.preset.clone();
+                self.action_error = None;
+                self.after_preset_change();
+                tx.instant();
+            }
+        }
+    }
+
+    /// Revert one preset's unsaved edits, leaving every other preset's draft untouched.
+    pub fn revert_preset(&mut self, i: usize, tx: &mut Tx) {
+        let Some(e) = self.entries.get(i).cloned() else { return };
+        self.drafts.remove(&Self::entry_key(&e));
+        if self.current == Some(i) {
+            self.preset = e.preset.clone();
             self.action_error = None;
+            self.after_preset_change();
+        }
+        tx.instant();
+    }
+
+    /// True when a preset has unsaved edits (either open or stashed as a draft).
+    pub fn is_entry_modified(&self, i: usize) -> bool {
+        if self.current == Some(i) {
+            return self.is_modified();
+        }
+        self.entries.get(i).is_some_and(|e| self.drafts.contains_key(&Self::entry_key(e)))
+    }
+
+    pub fn is_installed(&self, e: &Entry) -> bool {
+        e.group == Group::Saved || self.installed.contains(&e.preset.name)
+    }
+
+    /// Install or remove a bundled AutoEQ preset. Saved presets are never affected.
+    pub fn set_installed(&mut self, name: &str, on: bool, tx: &mut Tx) {
+        let Some(e) = self
+            .entries
+            .iter()
+            .find(|e| e.group == Group::AutoEq && e.preset.name.eq_ignore_ascii_case(name.trim()))
+            .cloned()
+        else {
+            return;
+        };
+        let changed = if on {
+            self.installed.insert(e.preset.name.clone())
+        } else {
+            self.installed.remove(&e.preset.name)
+        };
+        if !changed {
+            return;
+        }
+        if !on {
+            self.drafts.remove(&Self::entry_key(&e));
+            if self
+                .current
+                .and_then(|i| self.entries.get(i))
+                .is_some_and(|c| c.group == Group::AutoEq && c.preset.name == e.preset.name)
+            {
+                self.current = None;
+                self.preset = flat("Flat");
+                self.after_preset_change();
+            }
+            self.autoload.retain(|_, p| !p.eq_ignore_ascii_case(&e.preset.name));
+        }
+        self.save_prefs();
+        tx.instant();
+    }
+
+    /// Toggle install state for a catalog entry shown in the preset library.
+    pub fn toggle_installed(&mut self, i: usize, tx: &mut Tx) {
+        let Some(e) = self.entries.get(i).cloned() else { return };
+        if e.group != Group::AutoEq {
+            return;
+        }
+        let on = !self.installed.contains(&e.preset.name);
+        self.set_installed(&e.preset.name, on, tx);
+    }
+
+    pub fn toggle_sidebar(&mut self, tx: &mut Tx) {
+        if view::is_narrow_window() {
+            self.sidebar_open = !self.sidebar_open;
+        } else {
+            self.sidebar_pinned = !self.sidebar_pinned;
+            self.sidebar_open = false;
+            self.save_prefs();
+        }
+        self.show_title_menu = false;
+        tx.instant();
+    }
+
+    pub fn close_sidebar(&mut self, tx: &mut Tx) {
+        if self.sidebar_open {
+            self.sidebar_open = false;
+            tx.instant();
+        }
+    }
+
+    pub fn toggle_title_menu(&mut self, tx: &mut Tx) {
+        self.show_title_menu = !self.show_title_menu;
+        tx.instant();
+    }
+
+    pub fn close_title_menu(&mut self, tx: &mut Tx) {
+        if self.show_title_menu {
+            self.show_title_menu = false;
             tx.instant();
         }
     }
@@ -372,11 +552,12 @@ impl Refect {
     }
 
     pub fn filter_count(&self, filter: PresetFilter) -> usize {
+        let visible = || self.entries.iter().filter(|e| self.is_installed(e));
         match filter {
-            PresetFilter::All => self.entries.len(),
-            PresetFilter::InUse => self.entries.iter().filter(|e| self.is_preset_used(e)).count(),
-            PresetFilter::Mine => self.entries.iter().filter(|e| e.group == Group::Saved).count(),
-            PresetFilter::AutoEq => self.entries.iter().filter(|e| e.group == Group::AutoEq).count(),
+            PresetFilter::All => visible().count(),
+            PresetFilter::InUse => visible().filter(|e| self.is_preset_used(e)).count(),
+            PresetFilter::Mine => visible().filter(|e| e.group == Group::Saved).count(),
+            PresetFilter::AutoEq => visible().filter(|e| e.group == Group::AutoEq).count(),
         }
     }
 
@@ -386,7 +567,7 @@ impl Refect {
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.group == group && self.matches(e) && self.matches_filter(e))
+            .filter(|(_, e)| e.group == group && self.is_installed(e) && self.matches(e) && self.matches_filter(e))
             .map(|(i, _)| i)
             .collect();
         let name = |i: usize| self.entries[i].preset.name.to_lowercase();
@@ -530,6 +711,7 @@ impl Refect {
             if view == Workspace::Settings {
                 self.return_to = self.view;
             }
+            self.show_theme_menu = false;
             self.view = view;
             tx.instant();
         }
@@ -713,6 +895,7 @@ impl Refect {
         let preset = presets::normalize(preset);
         match presets::save_preset(&preset) {
             Ok(_) => {
+                self.drafts.remove(&Self::entry_key(&entry));
                 self.entries = presets::load_library();
                 if let Some(j) = self
                     .entries
@@ -736,6 +919,7 @@ impl Refect {
         let Some(entry) = self.entries.get(i).filter(|e| e.group == Group::Saved).cloned() else { return };
         match presets::delete_saved(&entry.preset.name) {
             Ok(_) => {
+                self.drafts.remove(&Self::entry_key(&entry));
                 self.entries = presets::load_library();
                 if self.autoload.values().any(|p| p.eq_ignore_ascii_case(&entry.preset.name)) {
                     self.autoload.retain(|_, p| !p.eq_ignore_ascii_case(&entry.preset.name));
@@ -769,7 +953,10 @@ impl Refect {
     }
 
     pub fn set_theme_mode(&mut self, mode: ThemeMode, tx: &mut Tx) {
+        self.show_theme_menu = false;
+        self.theme_query = TextEdit::new("");
         if self.theme_mode == mode {
+            tx.instant();
             return;
         }
         self.theme_mode = mode;
@@ -777,6 +964,37 @@ impl Refect {
             self.refresh_omarchy();
         }
         self.save_prefs();
+        tx.instant();
+    }
+
+    /// Pick an extra theme, or pass an empty id to return to the default palette.
+    pub fn set_theme_pack(&mut self, id: &str, tx: &mut Tx) {
+        let pack = crate::theme_data::canonical(id);
+        let changed = self.theme_pack != pack;
+        self.theme_pack = pack;
+        self.show_theme_menu = false;
+        self.theme_query = TextEdit::new("");
+        if changed {
+            self.save_prefs();
+        }
+        tx.instant();
+    }
+
+    pub fn toggle_theme_menu(&mut self, tx: &mut Tx) {
+        if self.theme_mode == ThemeMode::Omarchy {
+            return;
+        }
+        self.show_theme_menu = !self.show_theme_menu;
+        self.theme_query = TextEdit::new("");
+        if self.show_theme_menu {
+            // Bring the selected theme into view when the dropdown lists all 46 themes.
+            let key = if self.theme_pack.is_empty() {
+                "theme-option-default".to_string()
+            } else {
+                format!("theme-option-{}", crate::theme_data::find(&self.theme_pack).id)
+            };
+            tx.scroll_center(key);
+        }
         tx.instant();
     }
 
@@ -796,6 +1014,7 @@ impl Refect {
     fn load_prefs(&mut self) {
         let p = prefs::load();
         self.theme_mode = p.theme;
+        self.theme_pack = crate::theme_data::canonical(&p.theme_pack);
         self.accent = p.accent;
         self.font = p.font;
         self.text_size = p.text_size;
@@ -811,6 +1030,11 @@ impl Refect {
         self.preset_filter = p.preset_filter;
         self.preset_sort = p.preset_sort;
         self.preset_compact = p.preset_compact;
+        self.installed = p.installed;
+        self.sidebar_pinned = p.sidebar_pinned;
+        self.installed.retain(|name| {
+            self.entries.iter().any(|e| e.group == Group::AutoEq && &e.preset.name == name)
+        });
         if self.theme_mode == ThemeMode::Omarchy {
             self.refresh_omarchy();
         }
@@ -820,6 +1044,7 @@ impl Refect {
         if self.persist {
             prefs::save(&Prefs {
                 theme: self.theme_mode,
+                theme_pack: self.theme_pack.clone(),
                 accent: self.accent,
                 font: self.font,
                 text_size: self.text_size,
@@ -835,6 +1060,8 @@ impl Refect {
                 preset_filter: self.preset_filter,
                 preset_sort: self.preset_sort,
                 preset_compact: self.preset_compact,
+                installed: self.installed.clone(),
+                sidebar_pinned: self.sidebar_pinned,
             });
         }
     }
@@ -849,6 +1076,8 @@ impl Refect {
     /// Leave settings for the workspace they were opened from.
     pub fn close_settings(&mut self, tx: &mut Tx) {
         if self.view == Workspace::Settings {
+            self.show_theme_menu = false;
+            self.theme_query = TextEdit::new("");
             self.view = self.return_to;
             tx.instant();
         }
@@ -992,7 +1221,7 @@ impl Refect {
     /// Load the preset linked to an output when routing moves to or starts on it.
     pub fn apply_autoload_for(&mut self, output: &str) -> bool {
         let Some(name) = self.autoload.get(output).cloned() else { return false };
-        if let Some(i) = self.entries.iter().position(|e| e.preset.name == name) {
+        if let Some(i) = self.entries.iter().position(|e| e.preset.name == name && self.is_installed(e)) {
             self.select_entry(i);
             true
         } else if name.eq_ignore_ascii_case("Flat") {
@@ -1010,6 +1239,9 @@ impl Refect {
         self.change_look(tx, |s| {
             let d = Prefs::defaults();
             s.theme_mode = d.theme;
+            s.theme_pack = d.theme_pack;
+            s.show_theme_menu = false;
+            s.theme_query = TextEdit::new("");
             s.accent = d.accent;
             s.font = d.font;
             s.text_size = d.text_size;
@@ -1118,16 +1350,45 @@ fn init() -> Refect {
         s.apply_autoload_for(&output);
     }
     if snap {
-        // Headless snapshots should not take over the sound card; show what a running engine looks like.
+        // Headless snapshots show the bundled AutoEQ presets installed and a running engine.
+        for e in &s.entries {
+            if e.group == Group::AutoEq {
+                s.installed.insert(e.preset.name.clone());
+            }
+        }
         s.preview_running();
     }
     s
 }
 
+/// Publish the same status envelope the CLI returns to a watched cache file so the Omarchy
+/// panel reflects changes instantly instead of waiting for its next CLI poll. Only writes
+/// when the serialized state actually changed, atomically through a temporary file.
+fn publish_status(s: &mut Refect) {
+    if !s.persist {
+        return;
+    }
+    let Some(path) = crate::prefs::status_path() else { return };
+    let envelope = serde_json::json!({"ok": true, "data": ctl::status_data(s)}).to_string();
+    if envelope == s.last_publish {
+        return;
+    }
+    let Some(dir) = path.parent() else { return };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let tmp = dir.join(format!(".status-{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, envelope.as_bytes()).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+        s.last_publish = envelope;
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
 /// Refresh the status bar, spectrum and per-app mixer, and answer `refect-cli` requests.
-/// While running, the engine is polled at visualizer speed; hardware hotplug events from
-/// `system::change_watcher` and a short periodic rescan keep devices and app streams fresh.
-fn poll(s: &mut Refect, t: f64, tx: &mut Tx) -> bool {
+/// Blocking PulseAudio/PipeWire work runs on the background sync worker; `poll` only drains
+/// its latest snapshot so a stalled `pactl` can never hold up a frame.
+fn poll(s: &mut Refect, _t: f64, tx: &mut Tx) -> bool {
     let mut changed = ctl::serve(s, tx);
     if s.theme_mode == ThemeMode::Omarchy {
         // Omarchy copies the selected theme into place, so a new selection shows up here.
@@ -1140,6 +1401,7 @@ fn poll(s: &mut Refect, t: f64, tx: &mut Tx) -> bool {
     }
     let Some(h) = &s.engine else {
         sync_tray(s);
+        publish_status(s);
         return changed;
     };
     let spectrum = h.spectrum();
@@ -1152,27 +1414,21 @@ fn poll(s: &mut Refect, t: f64, tx: &mut Tx) -> bool {
     s.state = state;
     s.underruns = underruns;
     s.error = error;
-    let event = s.changes.as_ref().map(|counter| {
-        let next = counter.load(std::sync::atomic::Ordering::Relaxed);
-        let fresh = next != s.seen_change;
-        if fresh {
-            s.seen_change = next;
+    // Keep only the newest snapshot the worker produced since the previous frame.
+    let mut latest = None;
+    if let Some(rx) = &s.snapshot_rx {
+        while let Ok(snap) = rx.try_recv() {
+            latest = Some(snap);
         }
-        fresh
-    }).unwrap_or(false);
-    if s.state == STATE_RUNNING && (event || s.last_refresh < 0.0 || t - s.last_refresh >= 0.5) {
-        s.last_refresh = t;
-        // Read the default sink before resetting it: a hardware sink chosen in the system mixer
-        // is how automatic output switching hears about a new device or a profile change.
-        let default_before = system::default_sink();
-        let mut snap = system::snapshot();
+    }
+    if let Some(snap) = latest {
         if !snap.outputs.is_empty() && snap.outputs != s.outputs {
             s.outputs = snap.outputs.clone();
             changed = true;
         }
         // Follow a new hardware default or a moved playback stream while automatic switching is
         // on; otherwise keep the chosen device until it disappears, then fall back to a usable one.
-        let next_output = s.next_output(&default_before, snap.playback_sink.as_deref());
+        let next_output = s.next_output(&snap.default_sink, snap.playback_sink.as_deref());
         if let Some(next) = next_output {
             if next != s.output {
                 if h.device() != next {
@@ -1181,27 +1437,6 @@ fn poll(s: &mut Refect, t: f64, tx: &mut Tx) -> bool {
                 s.output = next.clone();
                 s.device = next.clone();
                 s.apply_autoload_for(&next);
-                changed = true;
-            }
-        }
-        // Keep the system default on Refect so new app streams are equalized.
-        if default_before != SINK_NAME {
-            let _ = system::set_default_sink(SINK_NAME);
-        }
-        // Move any stray real app streams onto Refect, then read their fresh state.
-        let stray: Vec<u32> = snap
-            .apps
-            .iter()
-            .filter(|a| a.sink != SINK_NAME)
-            .map(|a| a.id)
-            .collect();
-        if !stray.is_empty() {
-            for id in stray {
-                let _ = system::move_sink_input(id, SINK_NAME);
-            }
-            snap = system::snapshot();
-            if !snap.outputs.is_empty() && snap.outputs != s.outputs {
-                s.outputs = snap.outputs.clone();
                 changed = true;
             }
         }
@@ -1219,6 +1454,7 @@ fn poll(s: &mut Refect, t: f64, tx: &mut Tx) -> bool {
         _ => {}
     }
     sync_tray(s);
+    publish_status(s);
     changed
 }
 
@@ -1228,6 +1464,17 @@ mod scenes {
 
     pub fn hd600(s: &mut Refect) {
         s.select_by_name("Sennheiser HD 600");
+    }
+
+    /// Narrow window with the sidebar collapsed into the dock.
+    pub fn narrow(s: &mut Refect) {
+        hd600(s);
+    }
+
+    /// Narrow window with the floating preset drawer open.
+    pub fn narrow_drawer(s: &mut Refect) {
+        hd600(s);
+        s.sidebar_open = true;
     }
 
     pub fn bass_boost(s: &mut Refect) {
@@ -1307,6 +1554,17 @@ mod scenes {
         s.settings_tab = SettingsTab::Appearance;
     }
 
+    pub fn appearance_themes(s: &mut Refect) {
+        settings_appearance(s);
+        s.theme_pack = "amoled".into();
+        s.show_theme_menu = true;
+    }
+
+    pub fn themes_matrix(s: &mut Refect) {
+        hd600(s);
+        s.theme_pack = "matrix".into();
+    }
+
     pub fn omarchy(s: &mut Refect) {
         hd600(s);
         s.theme_mode = ThemeMode::Omarchy;
@@ -1329,6 +1587,10 @@ mod scenes {
     pub fn settings_presets(s: &mut Refect) {
         settings(s);
         s.settings_tab = SettingsTab::Presets;
+    }
+
+    pub fn catalog(s: &mut Refect) {
+        s.view = Workspace::Catalog;
     }
 
     pub fn settings_about(s: &mut Refect) {
@@ -1459,6 +1721,13 @@ fn sync_tray(s: &Refect) {
 }
 
 fn main() {
+    // Only one Refect process: a second launch exits instead of adding another tray icon.
+    let args: Vec<String> = std::env::args().collect();
+    let snapshot_run = rune::is_headless() || args.iter().any(|a| a == "--snap");
+    if !snapshot_run && std::os::unix::net::UnixStream::connect(ctl::socket_path()).is_ok() {
+        eprintln!("refect: already running");
+        return;
+    }
     rune::set_app_id("refect");
     let _ = rune::set_app_icon(include_bytes!("../assets/icons/refect/refect-256.png").to_vec());
     let app = rune::App::new(AppSpec::<Refect> {
@@ -1478,14 +1747,19 @@ fn main() {
             ("settings-large-mono", scenes::settings_large_mono),
             ("settings-round", scenes::settings_round),
             ("appearance-omarchy", scenes::appearance_omarchy),
+            ("appearance-themes", scenes::appearance_themes),
+            ("themes-matrix", scenes::themes_matrix),
             ("omarchy", scenes::omarchy),
             ("settings-eq", scenes::settings_eq),
             ("settings-presets", scenes::settings_presets),
+            ("catalog", scenes::catalog),
             ("settings-about", scenes::settings_about),
             ("playing", scenes::playing),
             ("outputs", scenes::outputs),
             ("preset-menu", scenes::preset_menu),
             ("preset-used", scenes::preset_used),
+            ("narrow", scenes::narrow),
+            ("narrow-drawer", scenes::narrow_drawer),
         ],
         min_size: Some((1000.0, 640.0)),
         poll: Some(poll),
@@ -1505,12 +1779,25 @@ mod tests {
     use super::*;
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
-    fn app() -> Runtime<Refect> {
-        let mut rt = Runtime::new(Refect::new(false), view::view, (1120.0, 740.0), Env { system_dark: true, scale: 1.0 });
+    fn app_at(width: f32, height: f32, install_all: bool) -> Runtime<Refect> {
+        let mut state = Refect::new(false);
+        if install_all {
+            state.installed = state
+                .entries
+                .iter()
+                .filter(|e| e.group == Group::AutoEq)
+                .map(|e| e.preset.name.clone())
+                .collect();
+        }
+        let mut rt = Runtime::new(state, view::view, (width, height), Env { system_dark: true, scale: 1.0 });
         // First frame lays the window out; layout reads (curve plot, inspector sliders) settle in it.
         rt.frame(0.0);
         rt.frame(0.0);
         rt
+    }
+
+    fn app() -> Runtime<Refect> {
+        app_at(1120.0, 740.0, true)
     }
 
     fn click(rt: &mut Runtime<Refect>, key: &str) {
@@ -1935,6 +2222,7 @@ mod tests {
             "setting-theme-dark",
             "setting-theme-light",
             "setting-theme-omarchy",
+            "setting-theme-picker",
             "setting-accent-amber",
             "setting-accent-blue",
             "setting-accent-teal",
@@ -1943,6 +2231,8 @@ mod tests {
             assert!(rt.find(key).is_some(), "missing {key}");
         }
         assert_eq!(rt.state.theme_mode, ThemeMode::System);
+        assert!(rt.state.theme_pack.is_empty());
+        assert!(rt.find("theme-menu").is_none(), "theme menu starts closed");
         click(&mut rt, "setting-theme-light");
         assert_eq!(rt.state.theme_mode, ThemeMode::Light);
         click(&mut rt, "setting-theme-dark");
@@ -1951,15 +2241,61 @@ mod tests {
         assert_eq!(rt.state.accent, Accent::Blue);
         click(&mut rt, "setting-accent-rose");
         assert_eq!(rt.state.accent, Accent::Rose);
-        // Omarchy replaces the accent swatches with the theme's own accent.
+        // Omarchy replaces the accent swatches with the theme's own accent and hides extras.
         click(&mut rt, "setting-theme-omarchy");
         assert_eq!(rt.state.theme_mode, ThemeMode::Omarchy);
         assert!(rt.find("setting-accent-blue").is_none());
+        assert!(rt.find("setting-theme-picker").is_none());
         if rt.state.omarchy.is_some() {
             assert!(rt.find("setting-omarchy-reload").is_some());
         } else {
             assert!(rt.find("setting-omarchy-status").is_some());
         }
+        // Extra themes open from a compact dropdown with search and a preview strip per row.
+        click(&mut rt, "setting-theme-system");
+        assert_eq!(rt.state.theme_mode, ThemeMode::System);
+        assert!(rt.find("theme-menu").is_none());
+        click(&mut rt, "setting-theme-picker");
+        assert!(rt.state.show_theme_menu);
+        assert!(rt.find("theme-menu").is_some());
+        assert!(rt.find("theme-search").is_some());
+        assert!(rt.find("theme-option-default").is_some());
+        assert!(rt.find("theme-option-dracula").is_some(), "extra themes are listed");
+        rt.update(|s, _| s.theme_query = TextEdit::new("drac"));
+        rt.frame(0.0);
+        assert!(rt.find("theme-option-dracula").is_some());
+        assert!(rt.find("theme-option-material").is_none());
+        for _ in 0..12 {
+            rt.frame(1.0 / 60.0);
+        }
+        click(&mut rt, "theme-option-dracula");
+        assert_eq!(rt.state.theme_pack, "dracula");
+        assert!(!rt.state.show_theme_menu, "picking a theme closes the dropdown");
+        assert!(rt.find("theme-menu").is_none());
+        assert!(rt.find("setting-accent-blue").is_none(), "theme supplies its own accent");
+        let look = view::appearance_data(&rt.state);
+        assert_eq!(look["theme"], "system");
+        assert_eq!(look["theme_pack"], "dracula");
+        assert_eq!(look["theme_pack_name"], "Dracula");
+        // Reopen and search for something that does not exist.
+        click(&mut rt, "setting-theme-picker");
+        for _ in 0..12 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.update(|s, _| s.theme_query = TextEdit::new("zzzz-no-theme"));
+        rt.frame(0.0);
+        assert!(rt.find("theme-no-matches").is_some());
+        assert!(rt.find("theme-option-default").is_none());
+        // Clearing the query lists everything again; Default restores custom accents.
+        rt.update(|s, _| s.theme_query = TextEdit::new(""));
+        rt.frame(0.0);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        click(&mut rt, "theme-option-default");
+        assert!(rt.state.theme_pack.is_empty());
+        assert!(rt.find("setting-accent-blue").is_some());
+        assert_eq!(view::appearance_data(&rt.state)["theme_pack_name"], "Default");
         // Tests run with persist off, so they never touch the user's settings file.
         assert!(!rt.state.persist);
     }
@@ -2432,6 +2768,100 @@ mod tests {
         assert!(rt.find("setting-auto-output").is_some());
         click(&mut rt, "setting-auto-output");
         assert!(!rt.state.auto_output);
+    }
+
+    #[test]
+    fn fresh_library_starts_empty_and_catalog_installs_and_removes() {
+        let mut rt = app_at(1120.0, 740.0, false);
+        let hd = rt
+            .state
+            .entries
+            .iter()
+            .position(|e| e.preset.name == "Sennheiser HD 600")
+            .unwrap();
+        assert!(rt.state.installed.is_empty(), "bundled AutoEQ presets are not preinstalled");
+        assert!(rt.find(&format!("preset-{hd}")).is_none(), "uninstalled preset is hidden from the sidebar");
+        assert_eq!(rt.state.filter_count(PresetFilter::AutoEq), 0);
+
+        click(&mut rt, "dock-catalog");
+        assert_eq!(rt.state.view, Workspace::Catalog);
+        assert!(rt.find("catalog-view").is_some());
+        assert!(rt.find(&format!("catalog-install-{hd}")).is_some());
+        click(&mut rt, &format!("catalog-install-{hd}"));
+        assert!(rt.state.installed.contains("Sennheiser HD 600"));
+        assert!(rt.find(&format!("catalog-remove-{hd}")).is_some(), "install button becomes remove");
+
+        click(&mut rt, "dock-eq");
+        assert!(rt.find(&format!("preset-{hd}")).is_some(), "installed preset appears in the sidebar");
+        click(&mut rt, &format!("preset-{hd}"));
+        assert_eq!(rt.state.current, Some(hd));
+
+        // Removing the open preset returns the equalizer to neutral Flat and hides it again.
+        click(&mut rt, "dock-catalog");
+        click(&mut rt, &format!("catalog-remove-{hd}"));
+        assert_eq!(rt.state.current, None);
+        assert_eq!(rt.state.preset.name, "Flat");
+        click(&mut rt, "dock-eq");
+        assert!(rt.find(&format!("preset-{hd}")).is_none());
+    }
+
+    #[test]
+    fn edited_presets_keep_per_preset_drafts_and_revert_individually() {
+        let mut rt = app();
+        let hd = idx(&rt, "Sennheiser HD 600");
+        let akg = idx(&rt, "AKG K371");
+        // Unmodified rows show neither an edited mark nor a revert control.
+        assert!(rt.find(&format!("preset-edited-{akg}")).is_none());
+        assert!(rt.find(&format!("preset-revert-{akg}")).is_none());
+        click(&mut rt, &format!("preset-{hd}"));
+        rt.update(|s, tx| s.edit_band(0, tx, |b| b.gain = 1.0));
+        rt.frame(0.0);
+        assert!(rt.state.is_modified());
+        assert!(rt.find(&format!("preset-edited-{hd}")).is_some(), "edited icon sits on the preset row");
+        assert!(rt.find("title-edited-icon").is_some(), "title keeps the name and shows an edited icon");
+        assert!(rt.find(&format!("preset-revert-{hd}")).is_some());
+
+        // Switching away keeps the draft for the edited preset.
+        click(&mut rt, &format!("preset-{akg}"));
+        assert!(!rt.state.is_modified());
+        assert!(rt.find(&format!("preset-edited-{hd}")).is_some());
+        click(&mut rt, &format!("preset-{hd}"));
+        assert!(rt.state.is_modified());
+        assert!((rt.state.preset.bands[0].gain - 1.0).abs() < 1e-4);
+
+        // Reverting that row restores only that preset.
+        click(&mut rt, &format!("preset-revert-{hd}"));
+        assert!(!rt.state.is_modified());
+        assert!((rt.state.preset.bands[0].gain - 6.5).abs() < 1e-4, "{}", rt.state.preset.bands[0].gain);
+        assert!(rt.find(&format!("preset-edited-{hd}")).is_none());
+        assert!(rt.find(&format!("preset-revert-{hd}")).is_none(), "revert disappears after reverting");
+    }
+
+    #[test]
+    fn narrow_window_collapses_sidebar_and_moves_title_actions_into_a_menu() {
+        let mut rt = app_at(1000.0, 640.0, true);
+        assert!(rt.find("sidebar").is_none(), "sidebar auto-collapses in a narrow window");
+        assert!(rt.find("sidebar-toggle").is_some());
+        assert!(rt.find("title-menu-toggle").is_some());
+        assert!(rt.find("output-next").is_none(), "secondary title actions move into the overflow menu");
+        assert!(rt.find("title-reset").is_none());
+
+        click(&mut rt, "sidebar-toggle");
+        assert!(rt.find("sidebar").is_some(), "sidebar opens as a drawer on demand");
+        click(&mut rt, "sidebar-close");
+        assert!(rt.find("sidebar").is_none());
+
+        let hd = idx(&rt, "Sennheiser HD 600");
+        rt.update(|s, tx| s.select_preset(hd, tx));
+        rt.update(|s, tx| s.edit_band(0, tx, |b| b.gain = 1.0));
+        rt.frame(0.0);
+        click(&mut rt, "title-menu-toggle");
+        assert!(rt.find("title-menu").is_some());
+        assert!(rt.find("title-reset").is_some());
+        assert!(rt.find("title-copy").is_some());
+        assert!(rt.find("title-menu-next-output").is_some());
+        click(&mut rt, "title-reset");
+        assert!(!rt.state.is_modified());
     }
 
     #[test]

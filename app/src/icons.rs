@@ -64,6 +64,37 @@ pub static CHECK: Icon = Icon {
     body: r#"<path d="M3.53613 8.17857L6.39328 11.75L12.4647 4.25" stroke="currentColor"/>"#,
 };
 
+
+pub static X_MARK: Icon = Icon {
+    name: "x-mark",
+    view: 16.0,
+    body: r#"<path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#,
+};
+
+pub static LIBRARY: Icon = Icon {
+    name: "library",
+    view: 16.0,
+    body: r#"<path d="M3 2.5H5.5V13.5H3V2.5ZM6.8 2.5H9.3V13.5H6.8V2.5ZM10.6 3.1L12.9 2.4L15 13.1L12.7 13.8L10.6 3.1Z" stroke="currentColor" stroke-linejoin="round"/>"#,
+};
+
+pub static PENCIL: Icon = Icon {
+    name: "pencil",
+    view: 16.0,
+    body: r#"<path d="M10.8 2.7L13.3 5.2L5.6 12.9L2.7 13.3L3.1 10.4L10.8 2.7Z" stroke="currentColor" stroke-linejoin="round"/><path d="M9.4 4.1L11.9 6.6" stroke="currentColor"/>"#,
+};
+
+pub static ELLIPSIS: Icon = Icon {
+    name: "ellipsis",
+    view: 16.0,
+    body: r#"<path d="M3.5 8H3.6M8 8H8.1M12.5 8H12.6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
+};
+
+pub static PANEL_LEFT: Icon = Icon {
+    name: "panel-left",
+    view: 16.0,
+    body: r#"<path d="M2.5 3.5H13.5V12.5H2.5V3.5ZM6.2 3.5V12.5" stroke="currentColor" stroke-linejoin="round"/>"#,
+};
+
 pub static OUTLINE_ROTATE_CLOCKWISE: Icon = Icon {
     name: "outline-rotate-clockwise",
     view: 16.0,

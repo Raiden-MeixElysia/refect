@@ -2,7 +2,7 @@
 
 use rune::tok::Family;
 use rune::{color::hex, oklch, Color};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 /// Which palette the window uses.
@@ -326,6 +326,8 @@ impl PresetSort {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Prefs {
     pub theme: ThemeMode,
+    /// Selected extra theme id, or empty for the default palette and accent.
+    pub theme_pack: String,
     pub accent: Accent,
     pub font: UiFont,
     pub text_size: TextSize,
@@ -345,12 +347,17 @@ pub struct Prefs {
     pub preset_filter: PresetFilter,
     pub preset_sort: PresetSort,
     pub preset_compact: bool,
+    /// Bundled AutoEQ presets the user installed from the preset library.
+    pub installed: BTreeSet<String>,
+    /// Keep the left preset sidebar docked in wide windows; narrow windows always use a drawer.
+    pub sidebar_pinned: bool,
 }
 
 impl Prefs {
     pub fn defaults() -> Prefs {
         Prefs {
             theme: ThemeMode::default(),
+            theme_pack: String::new(),
             accent: Accent::default(),
             font: UiFont::default(),
             text_size: TextSize::default(),
@@ -366,6 +373,8 @@ impl Prefs {
             preset_filter: PresetFilter::All,
             preset_sort: PresetSort::Library,
             preset_compact: true,
+            installed: BTreeSet::new(),
+            sidebar_pinned: true,
         }
     }
 }
@@ -494,7 +503,20 @@ fn parse(text: &str, name: String) -> Option<Omarchy> {
 }
 
 fn settings_path() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(dir).join("refect").join("settings.json"));
+    }
     home().map(|h| h.join(".config").join("refect").join("settings.json"))
+}
+
+/// Path of the atomic status snapshot shared with the Omarchy panel, under
+/// `$XDG_CACHE_HOME/refect/status.json` or `~/.cache/refect/status.json`.
+pub fn status_path() -> Option<PathBuf> {
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home().map(|h| h.join(".cache")))?;
+    Some(cache.join("refect").join("status.json"))
 }
 
 /// Read saved appearance preferences. Missing or malformed files fall back to defaults.
@@ -505,6 +527,9 @@ pub fn load() -> Prefs {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { return prefs };
     if let Some(theme) = value.get("theme").and_then(|v| v.as_str()).and_then(ThemeMode::from_key) {
         prefs.theme = theme;
+    }
+    if let Some(pack) = value.get("theme_pack").and_then(|v| v.as_str()) {
+        prefs.theme_pack = pack.to_string();
     }
     if let Some(accent) = value.get("accent").and_then(|v| v.as_str()).and_then(Accent::from_key) {
         prefs.accent = accent;
@@ -541,6 +566,12 @@ pub fn load() -> Prefs {
         prefs.preset_sort = s;
     }
     if let Some(v) = value.get("preset_compact").and_then(|v| v.as_bool()) { prefs.preset_compact = v; }
+    if let Some(list) = value.get("installed_presets").and_then(|v| v.as_array()) {
+        for name in list.iter().filter_map(|v| v.as_str()) {
+            prefs.installed.insert(name.to_string());
+        }
+    }
+    if let Some(v) = value.get("sidebar_pinned").and_then(|v| v.as_bool()) { prefs.sidebar_pinned = v; }
     prefs
 }
 
@@ -552,6 +583,7 @@ pub fn save(p: &Prefs) {
     }
     let value = serde_json::json!({
         "theme": p.theme.key(),
+        "theme_pack": p.theme_pack,
         "accent": p.accent.key(),
         "font": p.font.key(),
         "text_size": p.text_size.key(),
@@ -567,6 +599,8 @@ pub fn save(p: &Prefs) {
         "preset_filter": p.preset_filter.key(),
         "preset_sort": p.preset_sort.key(),
         "preset_compact": p.preset_compact,
+        "installed_presets": p.installed.iter().collect::<Vec<_>>(),
+        "sidebar_pinned": p.sidebar_pinned,
     });
     let _ = std::fs::write(path, format!("{value}
 "));
@@ -626,6 +660,8 @@ red = "#ff0000"
         assert!(Prefs::defaults().autoload.is_empty());
         assert!(Prefs::defaults().auto_output);
         assert!(Prefs::defaults().preset_compact);
+        assert!(Prefs::defaults().installed.is_empty(), "AutoEQ presets install on demand");
+        assert!(Prefs::defaults().sidebar_pinned, "the preset sidebar is docked by default");
         for filter in PresetFilter::ALL {
             assert_eq!(PresetFilter::from_key(filter.key()), Some(filter));
         }

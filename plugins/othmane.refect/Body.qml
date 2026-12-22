@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 import QtQuick.Shapes
 
 // Refect's bar panel, drawn in the compact style of Omarchy's Local AI panel
@@ -20,11 +21,15 @@ FocusScope {
   property real u: 1.1
   property string fallbackFont: "sans-serif"
   property bool reduceMotion: false
+  property real reveal: 0
+  Behavior on reveal {
+    NumberAnimation { duration: body.reduceMotion ? 0 : 220; easing.type: Easing.OutCubic }
+  }
   readonly property real pad: 14 * u
   readonly property real hair: Math.max(1, Math.round(u))
   readonly property real presetRowH: (40 + Math.max(0, textScale - 1) * 28) * u
   readonly property real outputRowH: 34 * u
-  readonly property real visiblePresetRows: 4
+  readonly property real visiblePresetRows: 5
   readonly property real visibleOutputRows: 3
 
   readonly property var fallbackColors: ({
@@ -36,7 +41,7 @@ FocusScope {
     hover: "#242322", press: "#2c2b2a",
     track: "#3a3937", knob: "#d6d3cd",
     fill_neutral: "#454340", ok: "#8fbf7f", warn: "#e0a35a", err: "#dc143c",
-    grid: "#2a2928", dither: "#39342e"
+    grid: "#2a2928", dither: "#39342e", wash: "#5d4f3d"
   })
   readonly property var look: appearance && appearance.colors
     ? appearance
@@ -72,18 +77,18 @@ FocusScope {
   readonly property color cOnKnob: col("on_knob")
   readonly property color cInk: col("ink")
   readonly property color cDither: col("dither")
+  readonly property color cWash: col("wash")
   readonly property real corner: look ? Math.max(0.2, Number(look.corner_factor) || 1) : 1
   readonly property real textScale: look ? Math.max(0.8, Math.min(1.3, Number(look.text_scale) || 1)) : 1
   readonly property string appFont: look ? String(look.font || "") : ""
 
   readonly property var preset: status && status.preset ? status.preset : null
-  readonly property var library: {
-    if (!status || !Array.isArray(status.library)) return []
-    return status.library.filter(function(e) { return e && e.name })
-  }
+  // The preset list is kept as the same model array while its names/groups are
+  // unchanged, so status refreshes and toggles never reset the ListView's scroll.
+  property var library: []
+  property string librarySignature: ""
   readonly property var outputs: status && Array.isArray(status.outputs) ? status.outputs : []
   readonly property bool bypassed: status ? status.bypass === true : false
-  readonly property bool autoPreamp: status ? status.auto_preamp === true : false
   readonly property bool autoOutput: status ? status.auto_output !== false : true
   readonly property var autoload: status && status.autoload ? status.autoload : ({})
   readonly property string selectedOutput: status && status.output ? String(status.output) : ""
@@ -91,7 +96,26 @@ FocusScope {
   readonly property bool online: !!status
   readonly property bool interactive: online && !busy
   readonly property bool canLink: interactive && !!preset
-  readonly property bool canNext: interactive && outputs.length > 1
+  function syncLibrary() {
+    var next = []
+    if (body.status && Array.isArray(body.status.library)) {
+      for (var i = 0; i < body.status.library.length; i++) {
+        var e = body.status.library[i]
+        if (e && e.name) next.push(e)
+      }
+    }
+    var sig = JSON.stringify(next.map(function(e) {
+      return [String(e.name || ""), String(e.group || ""), e.modified === true]
+    }))
+    if (sig === body.librarySignature) return
+    body.librarySignature = sig
+    body.library = next
+  }
+  onStatusChanged: syncLibrary()
+  Component.onCompleted: {
+    syncLibrary()
+    reveal = 1
+  }
   readonly property int activePresetIndex: {
     if (!preset) return -1
     for (var i = 0; i < library.length; i++) {
@@ -154,6 +178,7 @@ FocusScope {
     font.features: num ? ({ tnum: 1 }) : ({})
     lineHeight: lh > 0 ? lh / 1.303 : 1
     elide: Text.ElideRight
+    Behavior on color { ColorAnimation { duration: body.reduceMotion ? 0 : 150 } }
   }
 
   component Icon: Item {
@@ -275,6 +300,10 @@ FocusScope {
       size: 15
       color: ib.tint
       opacity: ib.interactive ? 1 : 0.4
+      scale: ibTap.pressed ? 0.84 : (ibTap.containsMouse && ib.interactive ? 1.08 : 1.0)
+      Behavior on scale {
+        NumberAnimation { duration: body.reduceMotion ? 0 : 130; easing.type: Easing.OutBack }
+      }
     }
     Tap {
       id: ibTap
@@ -294,9 +323,14 @@ FocusScope {
     radius: body.rr(8)
     color: tileTap.containsMouse && interactive ? body.cSurfaceHi : body.cSurface
     border.width: body.hair
-    border.color: body.cLine
+    border.color: tile.on ? Qt.rgba(body.cAccent.r, body.cAccent.g, body.cAccent.b, 0.4) : body.cLine
     opacity: interactive ? 1 : 0.5
-    Behavior on color { ColorAnimation { duration: body.reduceMotion ? 0 : 110 } }
+    scale: tileTap.pressed ? 0.985 : 1.0
+    Behavior on color { ColorAnimation { duration: body.reduceMotion ? 0 : 140 } }
+    Behavior on border.color { ColorAnimation { duration: body.reduceMotion ? 0 : 160 } }
+    Behavior on scale {
+      NumberAnimation { duration: body.reduceMotion ? 0 : 110; easing.type: Easing.OutCubic }
+    }
     T {
       anchors.left: parent.left
       anchors.leftMargin: 10 * body.u
@@ -322,6 +356,45 @@ FocusScope {
     }
   }
 
+  // Compact label + switch used inline in a section header.
+  component InlineToggle: Item {
+    id: it
+    property string label: ""
+    property bool on: false
+    property string action: ""
+    property bool interactive: true
+    implicitWidth: itRow.implicitWidth
+    implicitHeight: 26 * body.u
+    opacity: interactive ? 1 : 0.5
+    scale: itTap.pressed ? 0.95 : 1.0
+    Behavior on scale {
+      NumberAnimation { duration: body.reduceMotion ? 0 : 110; easing.type: Easing.OutCubic }
+    }
+    Row {
+      id: itRow
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: 7 * body.u
+      T {
+        anchors.verticalCenter: parent.verticalCenter
+        text: it.label
+        px: 12
+        w: 500
+        color: it.on ? body.cText : body.cMuted
+      }
+      Switch {
+        anchors.verticalCenter: parent.verticalCenter
+        on: it.on
+      }
+    }
+    Tap {
+      id: itTap
+      anchors.fill: parent
+      action: it.action
+      enabled: it.interactive
+    }
+  }
+
   component Btn: Rectangle {
     id: btn
     property string label: ""
@@ -337,8 +410,12 @@ FocusScope {
       : primary ? body.cAccent : "transparent"
     border.width: primary ? 0 : body.hair
     border.color: body.cLine
-    opacity: btnTap.pressed ? 0.82 : (interactive ? 1 : 0.5)
-    Behavior on color { ColorAnimation { duration: body.reduceMotion ? 0 : 90 } }
+    opacity: btnTap.pressed ? 0.9 : (interactive ? 1 : 0.5)
+    scale: btnTap.pressed ? 0.975 : 1.0
+    Behavior on color { ColorAnimation { duration: body.reduceMotion ? 0 : 110 } }
+    Behavior on scale {
+      NumberAnimation { duration: body.reduceMotion ? 0 : 110; easing.type: Easing.OutCubic }
+    }
     T {
       anchors.centerIn: parent
       width: parent.width - 20 * body.u
@@ -368,7 +445,8 @@ FocusScope {
     height: target ? Math.max(18 * body.u, target.height * target.height / target.contentHeight) : 0
     y: target ? Math.min(target.height - height, target.contentY / Math.max(1, target.contentHeight - target.height) * (target.height - height)) : 0
     color: body.cMuted
-    opacity: target && (target.moving || target.flicking) ? 0.9 : 0.45
+    opacity: target && (target.moving || target.flicking) ? 0.95 : 0.45
+    Behavior on opacity { NumberAnimation { duration: body.reduceMotion ? 0 : 180 } }
     z: 3
   }
 
@@ -379,8 +457,9 @@ FocusScope {
     color: body.cBg
   }
 
-  // Ordered-dither gradient: a soft bone glow in the upper right that breaks
-  // into a 4x4 Bayer dot field and fades into the page.
+  // Ordered-dither gradient: a broad shadow wash from the upper right and lighter
+  // accent washes from the upper left, rendered as a fine 8x8 Bayer field that
+  // dissolves into the page. Mirrors the app window's backdrop.
   Canvas {
     id: dither
     x: 0; y: 0
@@ -390,7 +469,9 @@ FocusScope {
     renderStrategy: Canvas.Immediate
     property real dotKey: body.u
     property color dotColor: body.cDither
+    property color washColor: body.cWash
     onDotColorChanged: requestPaint()
+    onWashColorChanged: requestPaint()
     onDotKeyChanged: requestPaint()
     onWidthChanged: requestPaint()
     onHeightChanged: requestPaint()
@@ -399,27 +480,69 @@ FocusScope {
       var ctx = getContext("2d")
       ctx.clearRect(0, 0, width, height)
       if (width <= 0 || height <= 0) return
+      ctx.fillStyle = body.rgbaString(body.cBg, 1)
+      ctx.fillRect(0, 0, width, height)
+      // Subtle continuous veils under the dots keep the wash gradient smooth.
+      function veil(cx, cy, r, alpha) {
+        var g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r)
+        g.addColorStop(0, body.rgbaString(body.cWash, alpha))
+        g.addColorStop(1, body.rgbaString(body.cWash, 0))
+        ctx.fillStyle = g
+        ctx.fillRect(0, 0, width, height)
+      }
+      veil(width * 0.15, -height * 0.16, width * 0.85, 0.045)
+      veil(width * 0.46, -height * 0.10, width * 0.62, 0.02)
       var cell = Math.max(2, Math.round(2 * body.u))
       var cols = Math.ceil(width / cell)
       var rows = Math.ceil(height / cell)
-      var bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+      var bayer = [
+        0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26,
+        12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22,
+        3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25,
+        15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21
+      ]
+      var shadow = []
+      var light = []
+      var both = []
       for (var y = 0; y < rows; y++) {
-        var ny = y / Math.max(1, rows - 1)
+        var ny = (y + 0.5) / rows
         for (var x = 0; x < cols; x++) {
-          var nx = x / Math.max(1, cols - 1)
-          var dx = (nx - 0.68) * 1.12
-          var dy = (ny - 0.02) * 1.28
-          var d = Math.sqrt(dx * dx + dy * dy)
-          var g = Math.max(0, 1 - d)
-          g = Math.pow(g, 1.35) * (1 - ny * ny)
-          var intensity = Math.min(0.44, g)
-          var threshold = (bayer[(y % 4) * 4 + (x % 4)] + 0.5) / 16
-          if (intensity > threshold) {
-            ctx.fillStyle = body.rgbaString(body.cDither, 1)
-            ctx.fillRect(x * cell, y * cell, cell, cell)
-          }
+          var nx = (x + 0.5) / cols
+          var th = (bayer[(y & 7) * 8 + (x & 7)] + 0.5) / 64
+          var thL = (bayer[((y + 5) & 7) * 8 + ((x + 3) & 7)] + 0.5) / 64
+          var dx = (nx - 0.74) * 1.05
+          var dy = (ny + 0.06) * 1.32
+          var bloom = Math.pow(Math.max(0, 1 - Math.sqrt(dx * dx + dy * dy)), 1.65)
+          var top = Math.pow(1 - ny, 2.2) * (0.30 + 0.70 * nx)
+          var shadowCov = Math.min(0.42, bloom * 0.40 + top * 0.13)
+          var lx = (nx - 0.15) * 1.18
+          var ly = (ny + 0.16) * 1.08
+          var l1 = Math.pow(Math.max(0, 1 - Math.sqrt(lx * lx + ly * ly)), 1.55)
+          var lx2 = (nx - 0.46) * 1.85
+          var ly2 = (ny + 0.10) * 1.15
+          var l2 = Math.pow(Math.max(0, 1 - Math.sqrt(lx2 * lx2 + ly2 * ly2)), 2.0)
+          var lightCov = Math.min(0.18, l1 * 0.14 + l2 * 0.055)
+          var isShadow = shadowCov > th
+          var isLight = lightCov > thL
+          if (isShadow && isLight) both.push([x, y])
+          else if (isShadow) shadow.push([x, y])
+          else if (isLight) light.push([x, y])
         }
       }
+      function paint(cells, style) {
+        if (cells.length === 0) return
+        ctx.fillStyle = style
+        for (var i = 0; i < cells.length; i++) {
+          ctx.fillRect(cells[i][0] * cell, cells[i][1] * cell, cell, cell)
+        }
+      }
+      paint(shadow, body.rgbaString(body.cDither, 1))
+      paint(light, body.rgbaString(body.cWash, 1))
+      var mixed = Qt.rgba(
+        (body.cDither.r + body.cWash.r) / 2,
+        (body.cDither.g + body.cWash.g) / 2,
+        (body.cDither.b + body.cWash.b) / 2, 1)
+      paint(both, body.rgbaString(mixed, 1))
     }
   }
 
@@ -438,13 +561,21 @@ FocusScope {
 
   Rectangle {
     id: brandPill
-    x: body.pad; y: 10 * body.u
+    x: body.pad; y: 10 * body.u + (1 - body.reveal) * 4 * body.u
+    opacity: body.reveal
     height: 30 * body.u
     width: brandRow.implicitWidth + 22 * body.u
     radius: Math.min(height / 2, body.rr(15))
-    color: Qt.rgba(body.cBg.r, body.cBg.g, body.cBg.b, 0.72)
-    border.width: body.hair
-    border.color: body.cLine
+    color: Qt.rgba(body.cBg.r, body.cBg.g, body.cBg.b, 0.88)
+    // No outline on the icon container: a soft shadow lifts it off the dither field.
+    layer.enabled: true
+    layer.effect: MultiEffect {
+      shadowEnabled: true
+      shadowColor: Qt.rgba(0, 0, 0, 0.62)
+      shadowBlur: 0.55
+      shadowVerticalOffset: 2 * body.u
+      shadowHorizontalOffset: 0
+    }
 
     Row {
       id: brandRow
@@ -471,13 +602,21 @@ FocusScope {
     id: toolsPill
     anchors.right: parent.right
     anchors.rightMargin: body.pad
-    y: 10 * body.u
+    y: 10 * body.u + (1 - body.reveal) * 4 * body.u
+    opacity: body.reveal
     width: 64 * body.u
     height: 30 * body.u
     radius: Math.min(height / 2, body.rr(15))
-    color: Qt.rgba(body.cBg.r, body.cBg.g, body.cBg.b, 0.72)
-    border.width: body.hair
-    border.color: body.cLine
+    color: Qt.rgba(body.cBg.r, body.cBg.g, body.cBg.b, 0.88)
+    // No outline on the icon container: a soft shadow lifts it off the dither field.
+    layer.enabled: true
+    layer.effect: MultiEffect {
+      shadowEnabled: true
+      shadowColor: Qt.rgba(0, 0, 0, 0.62)
+      shadowBlur: 0.55
+      shadowVerticalOffset: 2 * body.u
+      shadowHorizontalOffset: 0
+    }
 
     Row {
       anchors.centerIn: parent
@@ -500,7 +639,8 @@ FocusScope {
 
   Flickable {
     id: flick
-    x: 0; y: 52 * body.u
+    x: 0; y: 52 * body.u + (1 - body.reveal) * 6 * body.u
+    opacity: body.reveal
     width: body.width
     height: Math.max(0, (body.height - body.pad - 40 * body.u) - 10 * body.u - y)
     contentWidth: width
@@ -563,33 +703,6 @@ FocusScope {
         }
       }
 
-      Item { width: 1; height: 14 * body.u }
-
-      // Full-width rows keep both labels readable at every spacing scale and
-      // in longer translations; the switches sit on a consistent right edge.
-      Column {
-        id: quickRows
-        width: parent.width
-        spacing: 6 * body.u
-
-        ToggleTile {
-          width: quickRows.width
-          height: 38 * body.u
-          label: body.t("autoPreamp", "Auto preamp")
-          on: body.autoPreamp
-          action: "auto-preamp"
-          interactive: body.interactive
-        }
-        ToggleTile {
-          width: quickRows.width
-          height: 38 * body.u
-          label: body.t("output.auto", "Auto output")
-          on: body.autoOutput
-          action: "auto-output"
-          interactive: body.interactive
-        }
-      }
-
       Item { width: 1; height: 16 * body.u }
 
       Item {
@@ -628,22 +741,18 @@ FocusScope {
           model: body.library
           property int lastActive: -1
 
+          // Only follow the active preset when it actually changes. Status
+          // polls and wheel scrolling must never pull the list back.
           function syncActive() {
             if (body.activePresetIndex >= 0 && body.activePresetIndex !== lastActive) {
               lastActive = body.activePresetIndex
               positionViewAtIndex(body.activePresetIndex, ListView.Contain)
             }
           }
-          function resetActive() {
-            lastActive = -1
-            Qt.callLater(syncActive)
-          }
-          onCountChanged: resetActive()
-          onModelChanged: resetActive()
-          onHeightChanged: Qt.callLater(syncActive)
+          Component.onCompleted: Qt.callLater(syncActive)
+          onCountChanged: if (count > 0) Qt.callLater(syncActive)
           Connections {
             target: body
-            function onStatusChanged() { presetList.resetActive() }
             function onActivePresetIndexChanged() { Qt.callLater(presetList.syncActive) }
           }
 
@@ -658,7 +767,11 @@ FocusScope {
             color: active ? body.cSurface
               : prowTap.containsMouse && body.interactive ? body.cHover
               : "transparent"
-            Behavior on color { ColorAnimation { duration: body.reduceMotion ? 0 : 110 } }
+            scale: prowTap.pressed ? 0.985 : 1.0
+            Behavior on color { ColorAnimation { duration: body.reduceMotion ? 0 : 140 } }
+            Behavior on scale {
+              NumberAnimation { duration: body.reduceMotion ? 0 : 110; easing.type: Easing.OutCubic }
+            }
 
             Column {
               anchors.left: parent.left
@@ -695,13 +808,18 @@ FocusScope {
               }
             }
             Icon {
-              visible: prow.active
               anchors.right: parent.right
               anchors.rightMargin: 10 * body.u
               anchors.verticalCenter: parent.verticalCenter
               name: "check"
               size: 13
               color: body.cAccent
+              opacity: prow.active ? 1 : 0
+              scale: prow.active ? 1 : 0.55
+              Behavior on opacity { NumberAnimation { duration: body.reduceMotion ? 0 : 150 } }
+              Behavior on scale {
+                NumberAnimation { duration: body.reduceMotion ? 0 : 200; easing.type: Easing.OutBack }
+              }
             }
             Tap {
               id: prowTap
@@ -735,27 +853,13 @@ FocusScope {
           anchors.verticalCenter: parent.verticalCenter
           label: body.t("section.output", "Output")
         }
-        Item {
-          id: nextBtn
+        InlineToggle {
           anchors.right: parent.right
           anchors.verticalCenter: parent.verticalCenter
-          width: nextLabel.implicitWidth + 14 * body.u
-          height: 22 * body.u
-          T {
-            id: nextLabel
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            text: body.t("output.next", "Next output")
-            px: 12
-            w: 500
-            color: body.canNext ? body.cAccent : body.cMuted
-            opacity: body.canNext ? 1 : 0.45
-          }
-          Tap {
-            anchors.fill: parent
-            action: "output-next"
-            enabled: body.canNext
-          }
+          label: body.t("output.auto", "Auto output")
+          on: body.autoOutput
+          action: "auto-output"
+          interactive: body.interactive
         }
       }
 
@@ -786,23 +890,46 @@ FocusScope {
             width: ListView.view.width
             height: body.outputRowH
             radius: body.rr(6)
-            color: orowTap.containsMouse && body.interactive ? body.cHover : "transparent"
-            Behavior on color { ColorAnimation { duration: body.reduceMotion ? 0 : 110 } }
+            color: orow.modelData.selected === true ? body.cSurface
+              : orowTap.containsMouse && body.interactive ? body.cHover
+              : "transparent"
+            scale: orowTap.pressed ? 0.985 : 1.0
+            Behavior on color { ColorAnimation { duration: body.reduceMotion ? 0 : 140 } }
+            Behavior on scale {
+              NumberAnimation { duration: body.reduceMotion ? 0 : 110; easing.type: Easing.OutCubic }
+            }
 
-            Rectangle {
+            // Vector radio: Shape keeps the ring and dot smooth at fractional panel scales.
+            Item {
               id: radio
               anchors.left: parent.left
               anchors.leftMargin: 10 * body.u
               anchors.verticalCenter: parent.verticalCenter
-              width: 9 * body.u; height: width; radius: width / 2
-              color: "transparent"
-              border.width: Math.max(1, Math.round(1.2 * body.u))
-              border.color: orow.modelData.selected ? body.cAccent : body.cLine
-              Rectangle {
-                visible: orow.modelData.selected === true
-                anchors.centerIn: parent
-                width: 4.5 * body.u; height: width; radius: width / 2
-                color: body.cAccent
+              width: 10 * body.u; height: width
+              Shape {
+                width: 10; height: 10
+                scale: radio.width / 10
+                transformOrigin: Item.TopLeft
+                preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                  strokeColor: orow.modelData.selected === true ? body.cAccent : body.cLine
+                  strokeWidth: 1.25
+                  fillColor: "transparent"
+                  PathSvg { path: "M5 1.6a3.4 3.4 0 1 0 0 6.8a3.4 3.4 0 1 0 0-6.8" }
+                }
+              }
+              Shape {
+                width: 10; height: 10
+                scale: radio.width / 10
+                transformOrigin: Item.TopLeft
+                opacity: orow.modelData.selected === true ? 1 : 0
+                preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                  fillColor: body.cAccent
+                  strokeColor: "transparent"
+                  PathSvg { path: "M5 3.3a1.7 1.7 0 1 0 0 3.4a1.7 1.7 0 1 0 0-3.4" }
+                }
+                Behavior on opacity { NumberAnimation { duration: body.reduceMotion ? 0 : 150 } }
               }
             }
             T {
@@ -854,17 +981,27 @@ FocusScope {
         ScrollBar { target: outputList }
       }
 
-      Item { width: 1; height: 8 * body.u }
-
-      // Autoload is a plain switch like the two quick controls above: on means
-      // the open preset loads whenever the selected output becomes active.
-      ToggleTile {
+      Item {
+        id: autoloadWrap
         width: parent.width
-        height: 38 * body.u
-        label: body.t("autoload.toggle", "Autoload this preset")
-        on: body.autoloadOn
-        action: "autoload"
-        interactive: body.canLink
+        clip: true
+        // Only meaningful when there is another output to switch between,
+        // or when the current output already has a preset remembered.
+        readonly property bool shown: body.outputs.length > 1 || body.autoloadOn || body.linkedPreset !== ""
+        height: shown ? 38 * body.u : 0
+        Behavior on height {
+          NumberAnimation { duration: body.reduceMotion ? 0 : 200; easing.type: Easing.OutCubic }
+        }
+
+        ToggleTile {
+          anchors.fill: parent
+          opacity: autoloadWrap.shown ? 1 : 0
+          label: body.t("autoload.toggle", "Autoload on this output")
+          on: body.autoloadOn
+          action: "autoload"
+          interactive: body.canLink
+          Behavior on opacity { NumberAnimation { duration: body.reduceMotion ? 0 : 160 } }
+        }
       }
 
       Item { width: 1; height: 6 * body.u }
@@ -891,7 +1028,8 @@ FocusScope {
   Item {
     id: footer
     x: body.pad
-    y: body.footerTop
+    y: body.footerTop + (1 - body.reveal) * 4 * body.u
+    opacity: body.reveal
     width: body.width - 2 * body.pad
     height: 40 * body.u
 

@@ -23,11 +23,14 @@ Usage: refect-cli [--json] <command> [arguments]
 Live control (talks to the running Refect):
   status                         Show engine, preset, bands, outputs and apps
   appearance                     Show the resolved palette, corners, font and text scale
-  presets                        List every preset in the library
-  preset <name>                  Select a preset (case-insensitive; unique substring works)
+  presets                        List installed presets (AutoEQ installed + My presets)
+  catalog                        List bundled AutoEQ presets and whether each is installed
+  install <name>                 Install a bundled AutoEQ preset into the app and plugin
+  remove <name>                  Remove an installed AutoEQ preset from the app and plugin
+  preset <name>                  Select an installed preset (case-insensitive; substring works)
   rescan                         Reload presets from disk
   bypass [on|off]                Toggle or set bypass
-  reset                          Discard edits to the current preset
+  reset [name]                   Discard edits to the current preset, or one named preset
   preamp <db>                    Set preamp gain (-24..24 dB)
   auto-preamp [on|off]           Trim preamp automatically to keep peaks at 0 dB
   autoload [<preset>|off|clear]  Autoload a preset for the current output, turn off or clear
@@ -490,6 +493,24 @@ fn launch_refect() -> Result<(Value, String), String> {
     Err("started Refect but its control socket did not answer within 8 seconds".into())
 }
 
+fn installed_set() -> std::collections::BTreeSet<String> {
+    // Must match the app: ~/.config/refect/settings.json (or $XDG_CONFIG_HOME/refect/settings.json).
+    let path = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+        Some(dir) => PathBuf::from(dir).join("refect/settings.json"),
+        None => match std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            Some(home) => PathBuf::from(home).join(".config/refect/settings.json"),
+            None => return std::collections::BTreeSet::new(),
+        },
+    };
+    let Ok(text) = std::fs::read_to_string(path) else { return std::collections::BTreeSet::new() };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else { return std::collections::BTreeSet::new() };
+    value
+        .get("installed_presets")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
 fn main() {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let json_mode = raw.iter().any(|a| a == "--json");
@@ -512,9 +533,11 @@ fn main() {
             let data = match rpc(json!({"cmd": "status"})) {
                 Ok(status) => json!({"presets": status["library"]}),
                 Err(_) => {
+                    let installed = installed_set();
                     let list: Vec<Value> = presets::load_library()
                         .into_iter()
                         .enumerate()
+                        .filter(|(_, e)| e.group == Group::Saved || installed.contains(&e.preset.name))
                         .map(|(i, e)| {
                             json!({
                                 "index": i,
@@ -522,6 +545,7 @@ fn main() {
                                 "group": e.group.title(),
                                 "group_key": e.group.key(),
                                 "active": false,
+                                "modified": false,
                             })
                         })
                         .collect();
@@ -542,6 +566,32 @@ fn main() {
             }
             Ok((data, lines.join("\n")))
         }
+        "catalog" | "library" => rpc(json!({"cmd": "catalog"})).map(|data| {
+            let mut lines = Vec::new();
+            for e in data["presets"].as_array().into_iter().flatten() {
+                let mark = if e["installed"].as_bool().unwrap_or(false) { "*" } else { " " };
+                let edited = if e["modified"].as_bool().unwrap_or(false) { " (edited)" } else { "" };
+                lines.push(format!("{mark} {}{edited}", e["name"].as_str().unwrap_or("?")));
+            }
+            (data, lines.join("\n"))
+        }),
+        "install" | "remove" | "uninstall" => {
+            let name = rest.join(" ");
+            if name.trim().is_empty() {
+                return Err(format!("usage: refect-cli {command} <name>"));
+            }
+            let cmd_name = if command == "install" { "install" } else { "uninstall" };
+            rpc(json!({"cmd": cmd_name, "name": name})).map(|s| {
+                let verb = if command == "install" { "Installed" } else { "Removed" };
+                let target = s["preset"]["name"].as_str().unwrap_or(name.trim());
+                let line = if command == "install" {
+                    format!("{verb} {target}.")
+                } else {
+                    format!("{verb} {}.", name.trim())
+                };
+                (s.clone(), format!("{line}\n{}", status_summary(&s)))
+            })
+        }
         "preset" | "select" => {
             let name = rest.first().ok_or("usage: refect-cli preset <name>")?;
             rpc(json!({"cmd": "select", "name": name})).map(|s| (s.clone(), status_summary(&s)))
@@ -555,7 +605,13 @@ fn main() {
             }
             rpc(cmd).map(|s| (s.clone(), status_summary(&s)))
         }
-        "reset" => rpc(json!({"cmd": "reset"})).map(|s| (s.clone(), format!("Reset to preset defaults.\n{}", status_summary(&s)))),
+        "reset" | "revert" => {
+            let mut cmd = json!({"cmd": "reset"});
+            if !rest.is_empty() {
+                cmd["name"] = json!(rest.join(" "));
+            }
+            rpc(cmd).map(|s| (s.clone(), format!("Reset to preset defaults.\n{}", status_summary(&s))))
+        }
         "auto-preamp" => {
             let on = parse_bool_arg(rest.first())?;
             let mut cmd = json!({"cmd": "auto-preamp"});

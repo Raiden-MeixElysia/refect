@@ -13,7 +13,7 @@ use refect_dsp::{response, Band, BandKind, Preset};
 use rune::tok::{motion, Family};
 use rune::{
     canvas, col, el, oklch, row, text, text_input, Align, Color, Cx, Drag, El, LineCap, Phase,
-    ScrollSpec, Shape, TextStyle, Transition, Tx,
+    ScrollSpec, Shadow, Shape, TextStyle, Transition, Tx,
 };
 use std::cell::{Cell, RefCell};
 
@@ -23,6 +23,23 @@ thread_local! {
         const { Cell::new((UiFont::Sans, TextSize::Default, CornerStyle::Default)) };
     /// The desktop's light/dark preference from the most recent frame, for the plugin.
     static SYSTEM_DARK: Cell<bool> = const { Cell::new(true) };
+    /// The desktop's reduced-motion preference from the most recent frame, for the plugin.
+    static REDUCED_MOTION: Cell<bool> = const { Cell::new(false) };
+    /// Window width from the most recent layout pass, used for responsive breakpoints.
+    static WINDOW_W: Cell<f32> = const { Cell::new(1120.0) };
+}
+
+/// Below this width the preset sidebar auto-collapses and opens as a drawer on demand.
+const SIDEBAR_COLLAPSE_W: f32 = 1100.0;
+/// Below this width secondary title-bar actions move into an overflow menu.
+const TITLE_OVERFLOW_W: f32 = 1040.0;
+
+pub(crate) fn is_narrow_window() -> bool {
+    WINDOW_W.with(|c| c.get()) < SIDEBAR_COLLAPSE_W
+}
+
+fn title_overflow() -> bool {
+    WINDOW_W.with(|c| c.get()) < TITLE_OVERFLOW_W
 }
 
 fn set_look(font: UiFont, size: TextSize, corner: CornerStyle) {
@@ -243,15 +260,100 @@ impl Paint {
     }
 }
 
+fn hex_color(value: &str) -> Color {
+    rune::color::hex(value).unwrap_or(Color::WHITE)
+}
+
+/// Palette of an extra named theme, mapped onto the window's roles. The theme's own
+/// light or dark variant is used; missing deep backgrounds and degenerate surfaces are
+/// derived so every theme has a distinct page, card and hover surface.
+fn extra_palette(pack: &crate::theme_data::ThemePack, dark: bool) -> Palette {
+    use crate::theme_data::C;
+    let src: &C = if dark { &pack.dark } else { &pack.light };
+    let bg = hex_color(src.bg);
+    let mut panel = hex_color(src.panel);
+    let mut panel_hi = hex_color(src.panel_hi);
+    let text = hex_color(src.text);
+    let base = if src.base.is_empty() { text } else { hex_color(src.base) };
+    let weak = if src.weak.is_empty() { text.mix(bg, 0.36) } else { hex_color(src.weak) };
+    let accent = hex_color(src.accent);
+    let rail = if src.rail.is_empty() {
+        bg.mix(Color::BLACK, if dark { 0.24 } else { 0.06 })
+    } else {
+        hex_color(src.rail)
+    };
+    if dark {
+        // Cards lift above the page and hover/active lifts above the card.
+        if panel.luminance() <= bg.luminance() + 0.004 {
+            panel = bg.mix(Color::WHITE, 0.06);
+        }
+        if panel_hi.luminance() <= panel.luminance() + 0.004 {
+            panel_hi = panel.mix(Color::WHITE, 0.07);
+        }
+    } else {
+        // Light themes keep cards near-white even when the source lists darker surfaces.
+        if panel.luminance() <= bg.luminance() + 0.004 {
+            panel = bg.mix(Color::WHITE, 0.55);
+        }
+        if panel_hi.luminance() >= panel.luminance() - 0.004 {
+            panel_hi = panel.mix(Color::BLACK, 0.04);
+        }
+    }
+    let accent_text = if accent.luminance() > 0.45 {
+        Color::BLACK.mix(accent, 0.10)
+    } else {
+        Color::WHITE.mix(accent, 0.10)
+    };
+    Palette {
+        bg,
+        rail,
+        panel,
+        panel_hi,
+        border: text.alpha(if dark { 0.10 } else { 0.14 }),
+        border_soft: text.alpha(if dark { 0.06 } else { 0.09 }),
+        text,
+        muted: base,
+        faint: weak.mix(bg, if dark { 0.22 } else { 0.18 }),
+        accent,
+        accent_text,
+        switch_on: accent.mix(if dark { Color::BLACK } else { Color::WHITE }, if dark { 0.12 } else { 0.06 }),
+        on_knob: Color::WHITE.mix(accent, 0.03),
+        hover: if dark { Color::WHITE.alpha(0.05) } else { Color::BLACK.alpha(0.045) },
+        press: if dark { Color::WHITE.alpha(0.08) } else { Color::BLACK.alpha(0.07) },
+        track: text.alpha(if dark { 0.10 } else { 0.08 }),
+        knob: if dark { text } else { Color::WHITE },
+        fill_neutral: text.alpha(0.26),
+        ok: hex_color(src.ok),
+        warn: hex_color(src.warn),
+        err: hex_color(src.err),
+        knob_shadow: Color::BLACK.alpha(if dark { 0.42 } else { 0.20 }),
+        edge: Color::BLACK.alpha(if dark { 0.35 } else { 0.14 }),
+        grid: text.alpha(0.055),
+        grid_zero: text.alpha(0.16),
+    }
+}
+
+/// The palette for a locked light/dark scheme: the selected extra theme when one is
+/// chosen, otherwise the built-in palette with the chosen accent.
+fn scheme_palette(s: &Refect, dark: bool) -> Palette {
+    if s.theme_pack.is_empty() {
+        palette(dark, s.accent)
+    } else {
+        extra_palette(crate::theme_data::find(&s.theme_pack), dark)
+    }
+}
+
 /// The resolved palette and light/dark flag for the selected appearance.
 fn resolve_palette(s: &Refect, system_dark: bool) -> (bool, Palette) {
     match s.theme_mode {
-        ThemeMode::System => (system_dark, palette(system_dark, s.accent)),
-        ThemeMode::Dark => (true, palette(true, s.accent)),
-        ThemeMode::Light => (false, palette(false, s.accent)),
+        ThemeMode::System => (system_dark, scheme_palette(s, system_dark)),
+        ThemeMode::Dark => (true, scheme_palette(s, true)),
+        ThemeMode::Light => (false, scheme_palette(s, false)),
         ThemeMode::Omarchy => match &s.omarchy {
             Some(o) => (o.dark, omarchy_palette(o)),
-            None => (system_dark, palette(system_dark, s.accent)),
+            // While the theme file is missing or mid-update, keep the built-in dark
+            // palette instead of flashing the desktop's light scheme.
+            None => (true, palette(true, s.accent)),
         },
     }
 }
@@ -282,6 +384,15 @@ fn dither_tone(dark: bool, page: Color, accent: Color) -> Color {
     }
 }
 
+/// Lighter accent wash layered under and beside the shadowy dither dots.
+fn dither_wash(dark: bool, page: Color, accent: Color) -> Color {
+    if dark {
+        page.mix(accent, 0.16).mix(Color::WHITE, 0.035)
+    } else {
+        page.mix(accent, 0.10).mix(Color::WHITE, 0.35)
+    }
+}
+
 /// QML's eight-digit colour string is #AARRGGBB, while Rune's hex is #rrggbbaa.
 fn qml_color(c: Color) -> String {
     let h = c.hex();
@@ -300,15 +411,23 @@ pub fn appearance_data(s: &Refect) -> serde_json::Value {
     let ink = if c.accent.luminance() > 0.32 { c.bg.mix(Color::BLACK, 0.65) } else { c.on_knob };
     let page = page_bg(dark, &c);
     let dither = dither_tone(dark, page, c.accent);
+    let wash = dither_wash(dark, page, c.accent);
     serde_json::json!({
         "dark": dark,
         "theme": s.theme_mode.key(),
+        "theme_pack": s.theme_pack,
+        "theme_pack_name": if s.theme_pack.is_empty() {
+            "Default"
+        } else {
+            crate::theme_data::find(&s.theme_pack).name
+        },
         "accent_choice": s.accent.key(),
         "corner": s.corner.key(),
         "corner_factor": s.corner.factor(),
         "font": s.font.key(),
         "text_size": s.text_size.key(),
         "text_scale": s.text_size.factor(),
+        "reduced_motion": REDUCED_MOTION.with(|c| c.get()),
         "colors": {
             "bg": qml_color(c.bg),
             "page": qml_color(page),
@@ -333,7 +452,8 @@ pub fn appearance_data(s: &Refect) -> serde_json::Value {
             "warn": qml_color(c.warn),
             "err": qml_color(c.err),
             "ink": qml_color(ink),
-            "dither": qml_color(dither)
+            "dither": qml_color(dither),
+            "wash": qml_color(wash)
         }
     })
 }
@@ -348,9 +468,10 @@ thread_local! {
 fn dither_background(p: &Paint) -> rune::Pixels {
     let page = page_bg(p.dark, &p.c);
     let dot = dither_tone(p.dark, page, p.c.accent);
+    let wash = dither_wash(p.dark, page, p.c.accent);
     let key = {
         let mut k = 0xcbf29ce484222325u64;
-        for c in [page, dot] {
+        for c in [page, dot, wash] {
             for v in [c.r, c.g, c.b, c.a] {
                 k ^= v.to_bits() as u64;
                 k = k.wrapping_mul(0x100000001b3);
@@ -364,45 +485,94 @@ fn dither_background(p: &Paint) -> rune::Pixels {
                 return px.clone();
             }
         }
-        // Like the plugin's header backdrop: the dither lives in the top 30% of
-        // the window, glows from the upper right and dissolves into the page.
+        // Shadowy ordered-dither backdrop: a fine 8x8 Bayer field in the top third.
+        // A broad shadow wash blooms from the upper right while lighter accent washes
+        // lift the upper left and middle, and everything dissolves into the page.
         const W: u32 = 1600;
         const H: u32 = 1000;
-        const CELL: u32 = 3;
-        const BAYER: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-        let srgb = |v: f32| -> u8 {
+        const CELL: u32 = 2;
+        const BAYER: [u8; 64] = [
+            0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26,
+            12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22,
+            3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25,
+            15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21,
+        ];
+        let srgb = |v: f32| -> f32 {
             let v = v.clamp(0.0, 1.0);
             let s = if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
-            (s * 255.0).round() as u8
+            s * 255.0
         };
-        let bg = [srgb(page.r), srgb(page.g), srgb(page.b), 255u8];
-        let dot = [srgb(dot.r), srgb(dot.g), srgb(dot.b), 255u8];
+        let encode = |c: Color| -> [f32; 3] { [srgb(c.r), srgb(c.g), srgb(c.b)] };
+        let page_rgb = encode(page);
+        let shadow_rgb = encode(dot);
+        let wash_rgb = encode(wash);
+        let mix_rgb = encode(dot.mix(wash, 0.45));
+        let bytes = |rgb: [f32; 3]| -> [u8; 3] {
+            [
+                rgb[0].round().clamp(0.0, 255.0) as u8,
+                rgb[1].round().clamp(0.0, 255.0) as u8,
+                rgb[2].round().clamp(0.0, 255.0) as u8,
+            ]
+        };
+        let page_b = bytes(page_rgb);
+        let shadow_b = bytes(shadow_rgb);
+        let wash_b = bytes(wash_rgb);
+        let mix_b = bytes(mix_rgb);
         let mut rgba = vec![0u8; (W * H * 4) as usize];
         for px in rgba.chunks_exact_mut(4) {
-            px.copy_from_slice(&bg);
+            px.copy_from_slice(&[page_b[0], page_b[1], page_b[2], 255]);
         }
         let cols = W.div_ceil(CELL);
-        let rows = ((H as f32 * 0.30) / CELL as f32).ceil() as u32;
+        let rows = ((H as f32 * 0.32) / CELL as f32).ceil() as u32;
         for cy in 0..rows {
             let ny = (cy as f32 + 0.5) / rows as f32;
             for cx in 0..cols {
                 let nx = (cx as f32 + 0.5) / cols as f32;
-                let dx = (nx - 0.68) * 1.12;
-                let dy = (ny - 0.02) * 1.28;
-                let g = (1.0 - (dx * dx + dy * dy).sqrt()).max(0.0);
-                let g = g.powf(1.35) * (1.0 - ny * ny).max(0.0);
-                let intensity = g.min(0.44);
-                let threshold =
-                    (BAYER[((cy & 3) * 4 + (cx & 3)) as usize] as f32 + 0.5) / 16.0;
-                if intensity <= threshold {
-                    continue;
-                }
+                let th = (BAYER[((cy & 7) * 8 + (cx & 7)) as usize] as f32 + 0.5) / 64.0;
+                let th_l = (BAYER[(((cy + 5) & 7) * 8 + ((cx + 3) & 7)) as usize] as f32 + 0.5) / 64.0;
+
+                // Shadow wash: a soft top-right bloom plus a thin top-edge gradient.
+                let dx = (nx - 0.74) * 1.05;
+                let dy = (ny + 0.06) * 1.32;
+                let bloom = (1.0 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0).powf(1.65);
+                let top = (1.0 - ny).powf(2.2) * (0.30 + 0.70 * nx);
+                let shadow_cov = (bloom * 0.40 + top * 0.13).min(0.42);
+
+                // Lighter wash: a broad accent highlight from the upper left and a faint
+                // middle band, kept sparse so it reads as light rather than noise.
+                let lx = (nx - 0.15) * 1.18;
+                let ly = (ny + 0.16) * 1.08;
+                let l1 = (1.0 - (lx * lx + ly * ly).sqrt()).clamp(0.0, 1.0).powf(1.55);
+                let lx2 = (nx - 0.46) * 1.85;
+                let ly2 = (ny + 0.10) * 1.15;
+                let l2 = (1.0 - (lx2 * lx2 + ly2 * ly2).sqrt()).clamp(0.0, 1.0).powf(2.0);
+                let light_cov = (l1 * 0.14 + l2 * 0.055).min(0.18);
+
+                // A barely-there continuous veil under the dots keeps the gradient smooth.
+                let veil = light_cov * 0.35;
+                let noise = (th - 0.5) * 1.1;
+                let base = [
+                    page_rgb[0] + (wash_rgb[0] - page_rgb[0]) * veil + noise,
+                    page_rgb[1] + (wash_rgb[1] - page_rgb[1]) * veil + noise,
+                    page_rgb[2] + (wash_rgb[2] - page_rgb[2]) * veil + noise,
+                ];
+                let is_shadow = shadow_cov > th;
+                let is_light = light_cov > th_l;
+                let color = if is_shadow && is_light {
+                    mix_b
+                } else if is_shadow {
+                    shadow_b
+                } else if is_light {
+                    wash_b
+                } else {
+                    bytes(base)
+                };
                 let x0 = cx * CELL;
                 let y0 = cy * CELL;
                 for y in y0..(y0 + CELL).min(H) {
                     for x in x0..(x0 + CELL).min(W) {
                         let i = ((y * W + x) * 4) as usize;
-                        rgba[i..i + 4].copy_from_slice(&dot);
+                        rgba[i..i + 4].copy_from_slice(&[color[0], color[1], color[2], 255]);
                     }
                 }
             }
@@ -421,24 +591,64 @@ fn dither_background(p: &Paint) -> rune::Pixels {
 pub fn view(s: &Refect, cx: &mut Cx<Refect>) -> El {
     set_look(s.font, s.text_size, s.corner);
     SYSTEM_DARK.with(|c| c.set(cx.system_dark()));
+    REDUCED_MOTION.with(|c| c.set(cx.system_reduced_motion()));
+    let width = cx
+        .layout_size("window")
+        .map(|sz| sz[0])
+        .filter(|w| *w > 1.0)
+        .unwrap_or_else(|| WINDOW_W.with(|c| c.get()));
+    WINDOW_W.with(|c| c.set(width));
     let p = paint(s, cx);
-    let window = row()
+    let mut window = row()
         .key("window")
         .w_full()
         .h_full()
         .fill(page_bg(p.dark, &p.c))
         .pixels(&dither_background(&p))
+        .motion(motion::GLIDE)
         .child(dock(s, p))
         .child(hair("dock-hair", p));
     if s.view == Workspace::Settings {
-        // Settings replaces the preset browser with its own navigation column.
-        window.child(settings_pane(s, p))
-    } else {
-        window
-            .child(sidebar(s, p))
-            .child(hair("side-hair", p))
-            .child(main_pane(s, cx, p))
+        // Settings replaces the preset browser with its own navigation column. The theme
+        // dropdown is an anchored overlay attached at the root so it floats above the card
+        // and escapes the settings list's scroll clipping.
+        window = window.child(settings_pane(s, p));
+        if s.show_theme_menu && s.theme_mode != ThemeMode::Omarchy {
+            window = window.child(theme_menu(s, p));
+        }
+        return window;
     }
+    let narrow = width < SIDEBAR_COLLAPSE_W;
+    let sidebar_visible = if narrow { s.sidebar_open } else { s.sidebar_pinned };
+    if sidebar_visible && narrow {
+        // Narrow window: the preset sidebar floats over the workspace instead of squeezing it.
+        window = window
+            .child(main_pane(s, cx, p))
+            .child(
+                el().key("sidebar-scrim")
+                    .absolute(DOCK_W + 1.0, 0.0)
+                    .w((width - DOCK_W - 1.0).max(0.0)).h_full()
+                    .fill(Color::BLACK.alpha(0.22))
+                    .on_press_tx(|s: &mut Refect, tx: &mut Tx| s.close_sidebar(tx))
+                    .a11y_hidden(),
+            )
+            .child(
+                sidebar(s, p)
+                    .absolute(DOCK_W + 1.0, 0.0)
+                    .h_full()
+                    .transition(Transition::offset(-12.0, 0.0).combined(Transition::opacity())),
+            );
+    } else {
+        // Wide window: the translucent preset sidebar can be kept docked on the left,
+        // casting a soft shadow across the workspace, or hidden to give the graph full width.
+        if sidebar_visible {
+            window = window
+                .child(sidebar(s, p).transition(Transition::offset(-10.0, 0.0).combined(Transition::opacity())))
+                .child(hair("side-hair", p));
+        }
+        window = window.child(main_pane(s, cx, p));
+    }
+    window
 }
 
 fn hair(key: &str, p: Paint) -> El {
@@ -458,7 +668,11 @@ fn dock(s: &Refect, p: Paint) -> El {
     let eq = s.view == Workspace::Eq;
     let bands = s.view == Workspace::Bands;
     let create = s.view == Workspace::Create;
+    let catalog = s.view == Workspace::Catalog;
     let settings = s.view == Workspace::Settings;
+    // Inactive dock glyphs sit on the theme's rail, which can be pure black in Omarchy
+    // themes; lift them toward the text colour so they stay readable next to the active one.
+    let idle = t.muted.mix(t.text, if p.dark { 0.38 } else { 0.16 });
     let nav = |glyph: &'static rune::Icon, color: Color| {
         rune::icon(glyph, ICON).key("icon").color(color).a11y_hidden()
     };
@@ -477,7 +691,7 @@ fn dock(s: &Refect, p: Paint) -> El {
         .child(dock_button(
             "dock-eq",
             "Equalizer",
-            nav(&ic::SLIDERS, if eq { t.accent } else { t.muted }),
+            nav(&ic::SLIDERS, if eq { t.accent } else { idle }),
             eq,
             true,
             p,
@@ -486,16 +700,25 @@ fn dock(s: &Refect, p: Paint) -> El {
         .child(dock_button(
             "dock-bands",
             "Band overview",
-            nav(&ic::BULLET_LIST, if bands { t.accent } else { t.muted }),
+            nav(&ic::BULLET_LIST, if bands { t.accent } else { idle }),
             bands,
             true,
             p,
             |s, tx| s.set_view(Workspace::Bands, tx),
         ))
         .child(dock_button(
+            "dock-catalog",
+            "Preset library",
+            nav(&ic::LIBRARY, if catalog { t.accent } else { idle }),
+            catalog,
+            true,
+            p,
+            |s, tx| s.set_view(Workspace::Catalog, tx),
+        ))
+        .child(dock_button(
             "dock-new",
             "New preset",
-            nav(&ic::PLUS, if create { t.accent } else { t.muted }),
+            nav(&ic::PLUS, if create { t.accent } else { idle }),
             create,
             true,
             p,
@@ -505,7 +728,7 @@ fn dock(s: &Refect, p: Paint) -> El {
         .child(dock_button(
             "dock-settings",
             "Settings",
-            nav(&ic::SETTINGS_GEAR, if settings { t.accent } else { t.muted }),
+            nav(&ic::SETTINGS_GEAR, if settings { t.accent } else { idle }),
             settings,
             true,
             p,
@@ -523,7 +746,13 @@ fn dock_button(
     on_press: impl Fn(&mut Refect, &mut Tx) + 'static,
 ) -> El {
     let t = p.c;
-    let fill = if active { p.accent_soft } else { Color::TRANSPARENT };
+    // A stronger wash plus an accent edge and the accent glyph make the current view
+    // unmistakable even on a pure-black rail; inert buttons stay transparent.
+    let fill = if active {
+        t.accent.alpha(if p.dark { 0.24 } else { 0.16 })
+    } else {
+        Color::TRANSPARENT
+    };
     el().key(key)
         .role("button")
         .label(label)
@@ -532,9 +761,11 @@ fn dock_button(
         .radius(rr(10.0))
         .center()
         .fill(if enabled { fill } else { Color::TRANSPARENT })
+        .border(p.hair, if enabled && active { p.accent_line } else { Color::TRANSPARENT })
         .hover(if enabled && !active { t.hover } else { fill })
         .press(if enabled { t.press } else { Color::TRANSPARENT })
         .motion(motion::SNAPPY)
+        .press_scale(0.94)
         .on_press_tx(move |s: &mut Refect, tx: &mut Tx| {
             if enabled {
                 on_press(s, tx);
@@ -615,7 +846,14 @@ fn sidebar(s: &Refect, p: Paint) -> El {
         );
         for i in hits {
             shown += 1;
-            list = list.child(preset_row(i, &s.entries[i], s.current == Some(i), s.preset_compact, p));
+            list = list.child(preset_row(
+                i,
+                &s.entries[i],
+                s.current == Some(i),
+                s.is_entry_modified(i),
+                s.preset_compact,
+                p,
+            ));
         }
     }
     if shown == 0 {
@@ -625,8 +863,8 @@ fn sidebar(s: &Refect, p: Paint) -> El {
             match s.preset_filter {
                 PresetFilter::InUse => "No presets are in use yet. Open one or turn on Autoload for an output in Settings › Presets.".to_string(),
                 PresetFilter::Mine => "No saved presets yet. Use New preset to build one or import a JSON preset file.".to_string(),
-                PresetFilter::AutoEq => "No bundled AutoEQ presets are available.".to_string(),
-                PresetFilter::All => "Use New preset to build one, or import a JSON preset file.".to_string(),
+                PresetFilter::AutoEq => "No AutoEQ presets are installed. Open Preset library in the dock to install them.".to_string(),
+                PresetFilter::All => "Open Preset library in the dock to install AutoEQ presets, or use New preset to build one.".to_string(),
             }
         };
         list = list.child(
@@ -690,6 +928,7 @@ fn sidebar(s: &Refect, p: Paint) -> El {
                 .hover(t.hover)
                 .press(t.press)
                 .motion(motion::SNAPPY)
+                .press_scale(0.985)
                 .on_press_tx(|s: &mut Refect, tx: &mut Tx| s.toggle_preset_menu(tx))
                 .child(
                     rune::icon(&ic::SLIDERS, 13.0)
@@ -708,14 +947,84 @@ fn sidebar(s: &Refect, p: Paint) -> El {
                         .a11y_hidden(),
                 )
                 .child(rune::icon(&ic::CHEVRON_DOWN, 10.0).key("chev").color(t.faint).a11y_hidden()),
+        )
+        .child(
+            el().key("catalog-open")
+                .role("button")
+                .label("Open preset library")
+                .focusable(true)
+                .size(28.0, 28.0)
+                .radius(rr(8.0))
+                .center()
+                .fill(t.panel)
+                .border(p.hair, t.border_soft)
+                .hover(t.hover)
+                .press(t.press)
+                .motion(motion::SNAPPY)
+                .press_scale(0.94)
+                .on_press_tx(|s: &mut Refect, tx: &mut Tx| s.set_view(Workspace::Catalog, tx))
+                .child(rune::icon(&ic::LIBRARY, 13.0).key("icon").color(t.muted).a11y_hidden()),
         );
+    let filter_bar = if is_narrow_window() {
+        filter_bar.child(
+            el().key("sidebar-close")
+                .role("button")
+                .label("Hide preset sidebar")
+                .focusable(true)
+                .size(28.0, 28.0)
+                .radius(rr(8.0))
+                .center()
+                .fill(t.panel)
+                .border(p.hair, t.border_soft)
+                .hover(t.hover)
+                .press(t.press)
+                .motion(motion::SNAPPY)
+                .press_scale(0.94)
+                .on_press_tx(|s: &mut Refect, tx: &mut Tx| s.close_sidebar(tx))
+                .child(rune::icon(&ic::X_MARK, 12.0).key("icon").color(t.muted).a11y_hidden()),
+        )
+    } else {
+        filter_bar
+    };
 
+    // Translucent, shadowy surface: the dithered page glows through the panel while list text
+    // stays crisp. A vertical shade deepens the top and bottom edges like a soft inner shadow.
+    let side_fill = if p.dark {
+        page_bg(p.dark, &p.c)
+            .mix(t.rail, 0.36)
+            .mix(t.accent, 0.04)
+            .alpha(0.60)
+    } else {
+        page_bg(p.dark, &p.c)
+            .mix(t.rail, 0.22)
+            .mix(t.accent, 0.02)
+            .alpha(0.74)
+    };
+    let edge_shade = Color::BLACK.alpha(if p.dark { 0.22 } else { 0.05 });
     let mut side = col()
         .key("sidebar")
         .w(SIDEBAR_W)
         .h_full()
-        // A light wash keeps the dither visible in the bar while list text stays crisp.
-        .fill(page_bg(p.dark, &p.c).alpha(0.82))
+        .motion(motion::GLIDE)
+        .fill(side_fill)
+        .linear_gradient(
+            std::f32::consts::PI,
+            [
+                (0.0, edge_shade),
+                (0.26, Color::TRANSPARENT),
+                (0.70, Color::TRANSPARENT),
+                (1.0, edge_shade),
+            ],
+        )
+        .box_shadow(Shadow {
+            x: 16.0,
+            y: 0.0,
+            blur: 40.0,
+            spread: 0.0,
+            color: Color::BLACK.alpha(if p.dark { 0.62 } else { 0.20 }),
+            inset: false,
+        })
+        .raise()
         .child(search)
         .child(filter_bar);
     if s.show_preset_menu {
@@ -905,14 +1214,19 @@ fn type_label() -> TextStyle {
     ts(11.5, 450.0)
 }
 
-fn preset_row(i: usize, e: &Entry, selected: bool, compact: bool, p: Paint) -> El {
+fn preset_row(i: usize, e: &Entry, selected: bool, modified: bool, compact: bool, p: Paint) -> El {
     let t = p.c;
     let h = if compact { 34.0 } else { 48.0 };
     let bar_h = if compact { 16.0 } else { 22.0 };
     let mut row_el = el()
         .key(format!("preset-{i}"))
         .role("button")
-        .label(format!("{}, preamp {}", e.preset.name, fmt_db(e.preset.preamp)))
+        .label(format!(
+            "{}, preamp {}{}",
+            e.preset.name,
+            fmt_db(e.preset.preamp),
+            if modified { ", edited" } else { "" }
+        ))
         .focusable(true)
         .w_full()
         .h(h)
@@ -921,6 +1235,7 @@ fn preset_row(i: usize, e: &Entry, selected: bool, compact: bool, p: Paint) -> E
         .hover(t.hover)
         .press(t.press)
         .motion(motion::SNAPPY)
+        .press_scale(0.985)
         .on_press_tx(move |s: &mut Refect, tx| s.select_preset(i, tx))
         .child(
             el().key("bar")
@@ -930,6 +1245,41 @@ fn preset_row(i: usize, e: &Entry, selected: bool, compact: bool, p: Paint) -> E
                 .fill(if selected { t.accent } else { Color::TRANSPARENT })
                 .a11y_hidden(),
         );
+    let edit_icon = || {
+        rune::icon(&ic::PENCIL, if compact { 10.5 } else { 11.5 })
+            .key(format!("preset-edited-{i}"))
+            .color(t.accent)
+            .a11y_hidden()
+    };
+    let revert = || {
+        el().key(format!("preset-revert-{i}"))
+            .role("button")
+            .label(format!(
+                "{} {}",
+                if modified { "Revert edits to" } else { "No edits to revert for" },
+                e.preset.name
+            ))
+            .focusable(modified)
+            .size(if compact { 22.0 } else { 26.0 }, if compact { 22.0 } else { 26.0 })
+            .radius(rr(7.0))
+            .center()
+            .fill(Color::TRANSPARENT)
+            .hover(if modified { t.hover } else { Color::TRANSPARENT })
+            .press(if modified { t.press } else { Color::TRANSPARENT })
+            .motion(motion::SNAPPY)
+            .press_scale(0.9)
+            .on_press_tx(move |s: &mut Refect, tx: &mut Tx| {
+                if s.is_entry_modified(i) {
+                    s.revert_preset(i, tx);
+                }
+            })
+            .child(
+                rune::icon(&ic::OUTLINE_ROTATE_CLOCKWISE, if compact { 11.5 } else { 12.5 })
+                    .key("icon")
+                    .color(if modified { t.accent } else { t.faint.alpha(0.42) })
+                    .a11y_hidden(),
+            )
+    };
     if compact {
         row_el = row_el
             .center_y()
@@ -939,45 +1289,56 @@ fn preset_row(i: usize, e: &Entry, selected: bool, compact: bool, p: Paint) -> E
                     .font(ts(12.5, if selected { 600.0 } else { 450.0 }))
                     .color(t.text)
                     .pl(14.0)
-                    .pr(6.0)
+                    .pr(4.0)
                     .grow(1.0)
                     .min_w(0.0)
                     .truncate(),
-            )
-            .child(
-                text(fmt_db(e.preset.preamp))
-                    .key("detail")
-                    .font(ts(10.5, 450.0).mono())
-                    .color(t.faint)
-                    .pr(10.0)
-                    .a11y_hidden(),
             );
-    } else {
+        if modified {
+            row_el = row_el.child(edit_icon().pr(3.0));
+        }
         row_el = row_el.child(
-            col()
-                .key("row-text")
-                .grow(1.0)
-                .min_w(0.0)
-                .pl(14.0)
-                .pr(10.0)
-                .gap(2.0)
-                .justify_center()
-                .a11y_hidden()
-                .child(
-                    text(e.preset.name.clone())
-                        .key("name")
-                        .font(ts(13.0, if selected { 600.0 } else { 450.0 }))
-                        .color(t.text)
-                        .truncate(),
-                )
-                .child(
-                    text(format!("Preamp {}", fmt_db(e.preset.preamp)))
-                        .key("detail")
-                        .font(ts(11.0, 450.0))
-                        .color(t.faint)
-                        .truncate(),
-                ),
+            text(fmt_db(e.preset.preamp))
+                .key("detail")
+                .font(ts(10.5, 450.0).mono())
+                .color(t.faint)
+                .a11y_hidden(),
         );
+        if modified {
+            row_el = row_el.child(revert());
+        }
+    } else {
+        row_el = row_el
+            .child(
+                col()
+                    .key("row-text")
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .pl(14.0)
+                    .pr(6.0)
+                    .gap(2.0)
+                    .justify_center()
+                    .a11y_hidden()
+                    .child(
+                        text(e.preset.name.clone())
+                            .key("name")
+                            .font(ts(13.0, if selected { 600.0 } else { 450.0 }))
+                            .color(t.text)
+                            .truncate(),
+                    )
+                    .child(
+                        text(format!("Preamp {}", fmt_db(e.preset.preamp)))
+                            .key("detail")
+                            .font(ts(11.0, 450.0))
+                            .color(t.faint)
+                            .truncate(),
+                    ),
+            );
+        if modified {
+            row_el = row_el
+                .child(edit_icon().pr(2.0))
+                .child(revert().pr(4.0));
+        }
     }
     row_el
 }
@@ -1131,13 +1492,17 @@ fn main_pane(s: &Refect, cx: &mut Cx<Refect>, p: Paint) -> El {
         .min_h(0.0)
         .h_full()
         .padding(16.0)
-        .gap(10.0);
+        .gap(10.0)
+        .motion(motion::GLIDE);
     if s.view == Workspace::Create {
         return pane
             .child(create_bar(s, p))
             .child(create_workspace(s, cx, p));
     }
     pane = pane.child(title_row(s, p));
+    if s.show_title_menu && title_overflow() {
+        pane = pane.child(title_menu(s, p));
+    }
     if let Some(err) = &s.action_error {
         pane = pane.child(
             text(err.clone())
@@ -1152,6 +1517,7 @@ fn main_pane(s: &Refect, cx: &mut Cx<Refect>, p: Paint) -> El {
     }
     pane.child(match s.view {
         Workspace::Bands => bands_view(s, cx, p),
+        Workspace::Catalog => catalog_view(s, cx, p),
         _ => eq_workspace(s, cx, p),
     })
 }
@@ -1269,44 +1635,61 @@ fn title_row(s: &Refect, p: Paint) -> El {
     let current = s.current.and_then(|i| s.entries.get(i));
     let group = current.map(|e| e.group.title()).unwrap_or("Custom");
     let modified = s.is_modified();
-    let mut flags = row().key("title-flags").gap(6.0).center_y();
-    if modified {
-        flags = flags.child(flag("flag-edited", "Edited", t.accent_text, p));
-    }
-    let mut actions = row().key("title-actions").gap(6.0).center_y();
-    if modified {
-        actions = actions.child(ghost_button("title-reset", "Reset", p, |s, tx| s.reset_preset(tx)));
-        match current.map(|e| e.group) {
-            Some(Group::Saved) => {
-                actions = actions.child(setting_button("title-save", "Save changes", p, |s, tx| s.update_saved(tx)));
-            }
-            Some(Group::AutoEq) => {
-                actions = actions.child(ghost_button("title-copy", "Save copy", p, |s, tx| s.duplicate_current(tx)));
-            }
-            None => {}
-        }
-    }
+    let overflow = title_overflow();
     let output = output_label_of(s, &s.output);
     let can_cycle = s.outputs.len() > 1;
-    let output_next = el()
-        .key("output-next")
-        .role("button")
-        .label("Switch to the next output device")
-        .focusable(true)
-        .size(28.0, 28.0)
-        .radius(rr(8.0))
-        .center()
-        .fill(Color::TRANSPARENT)
-        .hover(t.hover)
-        .press(t.press)
-        .motion(motion::SNAPPY)
-        .on_press_tx(|s: &mut Refect, tx: &mut Tx| s.cycle_output(tx))
+
+    let mut left = row()
+        .key("title-left")
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(8.0)
+        .center_y();
+    left = left.child(sidebar_toggle_button(s, p));
+    left = left
         .child(
-            rune::icon(&ic::OUTLINE_ROTATE_CLOCKWISE, 14.0)
-                .key("icon")
-                .color(if can_cycle { t.muted } else { t.faint })
+            text(s.preset.name.clone())
+                .key("preset-title")
+                .font(ts(17.0, 600.0).tracking(-0.15))
+                .color(t.text)
+                .truncate()
+                .help_when_truncated(s.preset.name.clone())
+                .min_w(0.0)
+                .shrink(),
+        )
+        .child(
+            row()
+                .key("preset-group-chip")
+                .h(20.0)
+                .px(7.0)
+                .gap(4.5)
+                .radius(rr(6.0))
+                .fill(p.accent_soft)
+                .border(p.hair, p.accent_line)
+                .center_y()
+                .child(
+                    el().key("preset-group-dot")
+                        .size(4.0, 4.0)
+                        .radius(2.0)
+                        .fill(t.accent)
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(group)
+                        .key("preset-group")
+                        .font(ts(10.0, 650.0).tracking(0.25))
+                        .color(t.accent),
+                ),
+        );
+    if modified {
+        left = left.child(
+            rune::icon(&ic::PENCIL, 12.5)
+                .key("title-edited-icon")
+                .color(t.accent)
                 .a11y_hidden(),
         );
+    }
+
     let output_button = row()
         .key("output-switch")
         .role("button")
@@ -1321,6 +1704,7 @@ fn title_row(s: &Refect, p: Paint) -> El {
         .hover(t.hover)
         .press(t.press)
         .motion(motion::SNAPPY)
+        .press_scale(0.96)
         .on_press_tx(|s: &mut Refect, tx: &mut Tx| s.toggle_output_menu(tx))
         .child(
             rune::icon(&ic::OUTLINE_AUDIO, 15.0)
@@ -1333,7 +1717,7 @@ fn title_row(s: &Refect, p: Paint) -> El {
                 .key("output-label")
                 .font(ts(11.5, 500.0))
                 .color(if s.show_outputs { t.text } else { t.muted })
-                .max_w(150.0)
+                .max_w(if overflow { 110.0 } else { 150.0 })
                 .truncate()
                 .a11y_hidden(),
         )
@@ -1343,60 +1727,159 @@ fn title_row(s: &Refect, p: Paint) -> El {
                 .color(if s.show_outputs { t.accent } else { t.faint })
                 .a11y_hidden(),
         );
-    row()
+
+    let mut bar = row()
         .key("main-title")
         .w_full()
         .h(34.0)
         .px(14.0)
         .gap(9.0)
         .center_y()
+        .motion(motion::GLIDE)
+        .width_leads()
+        .child(left);
+
+    if overflow {
+        bar = bar
+            .child(bypass_control(s, p))
+            .child(output_button)
+            .child(title_menu_button(s, p));
+    } else {
+        if modified {
+            let mut actions = row().key("title-actions").gap(6.0).center_y();
+            actions = actions.child(ghost_button("title-reset", "Reset", p, |s, tx| s.reset_preset(tx)));
+            match current.map(|e| e.group) {
+                Some(Group::Saved) => {
+                    actions = actions.child(setting_button("title-save", "Save changes", p, |s, tx| s.update_saved(tx)));
+                }
+                Some(Group::AutoEq) => {
+                    actions = actions.child(ghost_button("title-copy", "Save copy", p, |s, tx| s.duplicate_current(tx)));
+                }
+                None => {}
+            }
+            bar = bar.child(actions);
+        }
+        bar = bar
+            .child(bypass_control(s, p))
+            .child(next_output_button("output-next", can_cycle, p))
+            .child(output_button);
+    }
+    bar
+}
+
+fn sidebar_toggle_button(s: &Refect, p: Paint) -> El {
+    let t = p.c;
+    let active = if is_narrow_window() { s.sidebar_open } else { s.sidebar_pinned };
+    el().key("sidebar-toggle")
+        .role("button")
+        .label(if active { "Hide preset sidebar" } else { "Show preset sidebar" })
+        .checked(active)
+        .focusable(true)
+        .size(28.0, 28.0)
+        .radius(rr(8.0))
+        .center()
+        .fill(if active { p.accent_soft } else { Color::TRANSPARENT })
+        .hover(t.hover)
+        .press(t.press)
+        .motion(motion::SNAPPY)
+        .press_scale(0.92)
+        .on_press_tx(|s: &mut Refect, tx: &mut Tx| s.toggle_sidebar(tx))
         .child(
-            row()
-                .key("title-left")
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(8.0)
-                .center_y()
-                .child(
-                    text(s.preset.name.clone())
-                        .key("preset-title")
-                        .font(ts(17.0, 600.0).tracking(-0.15))
-                        .color(t.text)
-                        .truncate()
-                        .help_when_truncated(s.preset.name.clone())
-                        .min_w(0.0)
-                        .shrink(),
-                )
-                .child(
-                    row()
-                        .key("preset-group-chip")
-                        .h(20.0)
-                        .px(7.0)
-                        .gap(4.5)
-                        .radius(rr(6.0))
-                        .fill(p.accent_soft)
-                        .border(p.hair, p.accent_line)
-                        .center_y()
-                        .child(
-                            el().key("preset-group-dot")
-                                .size(4.0, 4.0)
-                                .radius(2.0)
-                                .fill(t.accent)
-                                .a11y_hidden(),
-                        )
-                        .child(
-                            text(group)
-                                .key("preset-group")
-                                .font(ts(10.0, 650.0).tracking(0.25))
-                                .color(t.accent),
-                        ),
-                ),
+            rune::icon(&ic::PANEL_LEFT, 14.0)
+                .key("icon")
+                .color(if active { t.accent } else { t.muted })
+                .a11y_hidden(),
         )
-        .child(flags)
+}
+
+fn title_menu_button(s: &Refect, p: Paint) -> El {
+    let t = p.c;
+    let active = s.show_title_menu;
+    el().key("title-menu-toggle")
+        .role("button")
+        .label("More title actions")
+        .checked(active)
+        .focusable(true)
+        .size(28.0, 28.0)
+        .radius(rr(8.0))
+        .center()
+        .fill(if active { p.accent_soft } else { Color::TRANSPARENT })
+        .hover(t.hover)
+        .press(t.press)
+        .motion(motion::SNAPPY)
+        .press_scale(0.92)
+        .on_press_tx(|s: &mut Refect, tx: &mut Tx| s.toggle_title_menu(tx))
+        .child(
+            rune::icon(&ic::ELLIPSIS, 15.0)
+                .key("icon")
+                .color(if active { t.accent } else { t.muted })
+                .a11y_hidden(),
+        )
+}
+
+fn next_output_button(key: &str, can_cycle: bool, p: Paint) -> El {
+    let t = p.c;
+    el().key(key)
+        .role("button")
+        .label("Switch to the next output device")
+        .focusable(true)
+        .size(28.0, 28.0)
+        .radius(rr(8.0))
+        .center()
+        .fill(Color::TRANSPARENT)
+        .hover(t.hover)
+        .press(t.press)
+        .motion(motion::SNAPPY)
+        .press_scale(0.92)
+        .on_press_tx(|s: &mut Refect, tx: &mut Tx| s.cycle_output(tx))
+        .child(
+            rune::icon(&ic::OUTLINE_ROTATE_CLOCKWISE, 14.0)
+                .key("icon")
+                .color(if can_cycle { t.muted } else { t.faint })
+                .a11y_hidden(),
+        )
+}
+
+/// Overflow menu for the title bar on narrow windows.
+fn title_menu(s: &Refect, p: Paint) -> El {
+    let t = p.c;
+    let current = s.current.and_then(|i| s.entries.get(i));
+    let modified = s.is_modified();
+    let can_cycle = s.outputs.len() > 1;
+    let mut actions = row()
+        .key("title-menu-actions")
+        .w_full()
+        .flex_wrap()
+        .gaps(6.0, 8.0)
+        .center_y();
+    if modified {
+        actions = actions.child(ghost_button("title-reset", "Reset", p, |s, tx| s.reset_preset(tx)));
+        match current.map(|e| e.group) {
+            Some(Group::Saved) => {
+                actions = actions.child(setting_button("title-save", "Save changes", p, |s, tx| s.update_saved(tx)));
+            }
+            Some(Group::AutoEq) => {
+                actions = actions.child(ghost_button("title-copy", "Save copy", p, |s, tx| s.duplicate_current(tx)));
+            }
+            None => {}
+        }
+    }
+    actions = actions.child(ghost_button(
+        "title-menu-next-output",
+        if can_cycle { "Next output" } else { "Only output" },
+        p,
+        |s, tx| s.cycle_output(tx),
+    ));
+    col()
+        .key("title-menu")
+        .w_full()
+        .fill(t.panel)
+        .radius(rr(12.0))
+        .border(p.hair, t.border)
+        .padding(8.0)
+        .gap(6.0)
+        .transition(Transition::offset(0.0, -4.0).combined(Transition::opacity()))
         .child(actions)
-        .child(bypass_control(s, p))
-        .child(output_next)
-        .child(output_button)
 }
 
 /// Top-bar bypass control: a status pill whose dot, tint and label animate between On and
@@ -1422,6 +1905,7 @@ fn bypass_control(s: &Refect, p: Paint) -> El {
         .hover(if bypassed { t.warn.alpha(0.20) } else { t.hover })
         .press(t.press)
         .motion(motion::SNAPPY)
+        .press_scale(0.96)
         .on_press_tx(|s: &mut Refect, tx: &mut Tx| {
             s.toggle_bypass();
             tx.instant();
@@ -1598,22 +2082,176 @@ fn output_menu(s: &Refect, p: Paint) -> El {
         )
 }
 
-fn flag(key: &str, label: &str, color: Color, p: Paint) -> El {
-    el().key(key)
-        .role("status")
-        .label(label)
-        .h(20.0)
-        .px(7.0)
-        .radius(rr(6.0))
-        .center()
-        .fill(color.alpha(0.12))
-        .border(p.hair, color.alpha(0.22))
+
+
+fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
+    let t = p.c;
+    let q = s.catalog_query.text.trim().to_lowercase();
+    let total = s.entries.iter().filter(|e| e.group == Group::AutoEq).count();
+    let installed = s
+        .entries
+        .iter()
+        .filter(|e| e.group == Group::AutoEq && s.installed.contains(&e.preset.name))
+        .count();
+    let mut list = col()
+        .key("catalog-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(18.0)
+        .gap(5.0)
+        .pr(6.0);
+    let mut shown = 0usize;
+    for (i, e) in s.entries.iter().enumerate().filter(|(_, e)| e.group == Group::AutoEq) {
+        if !q.is_empty() && !e.preset.name.to_lowercase().contains(&q) {
+            continue;
+        }
+        shown += 1;
+        let on = s.installed.contains(&e.preset.name);
+        let modified = s.is_entry_modified(i);
+        let action = if on {
+            ghost_button(format!("catalog-remove-{i}"), "Remove", p, move |s, tx| {
+                s.toggle_installed(i, tx)
+            })
+        } else {
+            setting_button(format!("catalog-install-{i}"), "Install", p, move |s, tx| {
+                s.toggle_installed(i, tx)
+            })
+        };
+        let mut item = row()
+            .key(format!("catalog-row-{i}"))
+            .w_full()
+            .h(48.0)
+            .px(12.0)
+            .gap(10.0)
+            .radius(rr(10.0))
+            .fill(t.panel)
+            .border(p.hair, if on { t.border } else { t.border_soft })
+            .center_y()
+            .child(
+                text(e.preset.name.clone())
+                    .key("name")
+                    .font(ts(13.0, if on { 550.0 } else { 450.0 }))
+                    .color(if on { t.text } else { t.muted })
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            );
+        if modified {
+            item = item.child(
+                rune::icon(&ic::PENCIL, 11.5)
+                    .key("edited-icon")
+                    .color(t.accent)
+                    .a11y_hidden(),
+            );
+        }
+        item = item
+            .child(
+                text(format!("Preamp {}", fmt_db(e.preset.preamp)))
+                    .key("detail")
+                    .font(ts(10.5, 450.0).mono())
+                    .color(t.faint)
+                    .a11y_hidden(),
+            )
+            .child(action);
+        list = list.child(item);
+    }
+    if shown == 0 {
+        list = list.child(
+            col()
+                .key("catalog-empty")
+                .w_full()
+                .py(28.0)
+                .px(10.0)
+                .gap(5.0)
+                .child(text("No bundled presets match").font(type_body()).color(t.text).w_full().align(Align::Center))
+                .child(
+                    text(format!("Nothing matches '{}' in the AutoEQ catalog.", s.catalog_query.text.trim()))
+                        .font(type_label())
+                        .color(t.muted)
+                        .w_full()
+                        .align(Align::Center)
+                        .wrap(),
+                ),
+        );
+    }
+    let search = row()
+        .key("catalog-search-box")
+        .w_full()
+        .max_w(440.0)
+        .h(32.0)
+        .pl(10.0)
+        .pr(8.0)
+        .gap(7.0)
+        .radius(rr(10.0))
+        .fill(t.panel)
+        .border(p.hair, t.border)
+        .center_y()
+        .child(rune::icon(&ic::MAGNIFYING_GLASS, 14.0).key("search-icon").color(t.faint).a11y_hidden())
         .child(
-            text(label)
-                .font(ts(11.0, 500.0))
-                .color(color)
-                .a11y_hidden(),
+            text_input(&s.catalog_query, ts(12.5, 400.0))
+                .key("catalog-search")
+                .single_line()
+                .grow(1.0)
+                .min_w(0.0)
+                .color(t.text)
+                .placeholder("Search AutoEQ presets…", t.faint)
+                .on_edit(|s: &mut Refect| &mut s.catalog_query),
+        );
+    col()
+        .key("catalog-view")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(10.0)
+        .motion(motion::GLIDE)
+        .child(
+            row()
+                .key("catalog-head")
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .child(
+                    col()
+                        .key("catalog-head-text")
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text("Preset library")
+                                .key("catalog-title")
+                                .font(ts(18.0, 600.0).tracking(-0.15))
+                                .color(t.text),
+                        )
+                        .child(
+                            text("Install AutoEQ corrections to show them in Refect and the Omarchy plugin. Removed presets stay in the catalog.")
+                                .key("catalog-sub")
+                                .font(ts(12.0, 450.0))
+                                .color(t.muted)
+                                .wrap(),
+                        ),
+                )
+                .child(
+                    row()
+                        .key("catalog-count")
+                        .h(24.0)
+                        .px(9.0)
+                        .gap(5.0)
+                        .radius(rr(8.0))
+                        .fill(p.accent_soft)
+                        .border(p.hair, p.accent_line)
+                        .center_y()
+                        .child(
+                            text(format!("{installed} of {total} installed"))
+                                .font(ts(11.0, 550.0))
+                                .color(t.accent)
+                                .a11y_hidden(),
+                        ),
+                ),
         )
+        .child(search)
+        .child(list)
 }
 
 fn eq_workspace(s: &Refect, cx: &mut Cx<Refect>, p: Paint) -> El {
@@ -1810,35 +2448,35 @@ fn curve_shape(preset: &Preset, selected: usize, w: f32, h: f32, p: Paint, show_
     if show_grid {
         for (f, _) in FREQ_TICKS {
             let x = freq_to_norm(f) * w;
-            shape = shape.line([x, 0.0], [x, h], 1.0, LineCap::Butt, t.grid);
+            shape = shape.line([x, 0.0], [x, h], 0.75, LineCap::Butt, t.grid);
         }
         for (db, _) in DB_TICKS {
             if db == 0.0 {
                 continue;
             }
             let y = y_of(db, h);
-            shape = shape.line([0.0, y], [w, y], 1.0, LineCap::Butt, t.grid);
+            shape = shape.line([0.0, y], [w, y], 0.75, LineCap::Butt, t.grid);
         }
     }
     let zero = y_of(0.0, h);
-    shape = shape.line([0.0, zero], [w, zero], 1.0, LineCap::Butt, t.grid_zero);
+    shape = shape.line([0.0, zero], [w, zero], 0.9, LineCap::Butt, t.grid_zero);
     if show_preamp && preset.preamp.abs() > 0.05 {
         // Dashed preamp reference so the curve and its headroom target read separately.
         let y = y_of(preset.preamp, h);
         let mut x = 0.0;
         while x < w {
             let end = (x + 6.0).min(w);
-            shape = shape.line([x, y], [end, y], 1.0, LineCap::Butt, p.accent_line);
+            shape = shape.line([x, y], [end, y], 0.85, LineCap::Butt, p.accent_line);
             x += 11.0;
         }
     }
     if let Some(b) = preset.bands.get(selected) {
         if b.kind != BandKind::Off {
             let x = freq_to_norm(b.freq) * w;
-            shape = shape.line([x, 0.0], [x, h], 1.0, LineCap::Butt, t.accent.alpha(0.16));
+            shape = shape.line([x, 0.0], [x, h], 0.8, LineCap::Butt, t.accent.alpha(0.16));
         }
     }
-    let n = 360;
+    let n = 720;
     let freqs: Vec<f32> = (0..n)
         .map(|i| FREQ_RANGE.0 * (FREQ_RANGE.1 / FREQ_RANGE.0).powf(i as f32 / (n - 1) as f32))
         .collect();
@@ -1887,7 +2525,7 @@ fn curve_shape(preset: &Preset, selected: usize, w: f32, h: f32, p: Paint, show_
             start = end;
         }
     }
-    shape.stroke(pts, 2.1, t.accent)
+    shape.stroke(pts, 1.55, t.accent)
 }
 
 fn spectrum_strip(s: &Refect, cx: &mut Cx<Refect>, p: Paint) -> El {
@@ -1931,12 +2569,13 @@ fn spectrum_shape(levels: &[f32], w: f32, h: f32, p: Paint, style: VizStyle) -> 
     shape = shape.line([0.0, h - 0.5], [w, h - 0.5], 1.0, LineCap::Butt, t.border_soft);
     match style {
         VizStyle::Bars | VizStyle::Mirror => {
-            let gap = 5.0;
-            let bw = ((w - gap * (n as f32 - 1.0)) / n as f32).max(1.0);
+            // Thin bars centred in equal slots: the gap carries most of each slot.
+            let slot = w / n as f32;
+            let bw = (slot * 0.38).clamp(1.0, 9.0);
             let mirror = style == VizStyle::Mirror;
             for (i, &level) in levels.iter().enumerate() {
                 let norm = level.clamp(0.0, 1.0);
-                let x = i as f32 * (bw + gap);
+                let x = i as f32 * slot + (slot - bw) / 2.0;
                 let bar_h = (norm * (h - 1.5)).max(1.5);
                 let y = if mirror { (h - bar_h) / 2.0 } else { h - bar_h };
                 let color = if norm > 0.012 { t.accent.alpha(0.72) } else { t.accent.alpha(0.16) };
@@ -1957,7 +2596,7 @@ fn spectrum_shape(levels: &[f32], w: f32, h: f32, p: Paint, style: VizStyle) -> 
             area.push([w, h]);
             shape = shape.fill(area, t.accent.alpha(0.14));
             if !pts.is_empty() {
-                shape = shape.stroke(pts, 1.8, t.accent.alpha(0.85));
+                shape = shape.stroke(pts, 1.35, t.accent.alpha(0.85));
             }
         }
     }
@@ -3122,6 +3761,7 @@ fn settings_body(s: &Refect, p: Paint) -> El {
                 .key("settings-main")
                 .grow(1.0)
                 .min_w(0.0)
+                .min_h(0.0)
                 .gap(10.0)
                 .pt(16.0)
                 .child(
@@ -3219,7 +3859,7 @@ fn settings_rows_panel(s: &Refect, p: Paint) -> El {
         SettingsTab::Presets => preset_rows(s, p),
         SettingsTab::About => about_rows(p),
     };
-    let mut list = col().key("settings-list").w_full().fill(t.panel).radius(rr(14.0)).border(p.hair, t.border);
+    let mut list = col().key("settings-card").w_full().fill(t.panel).radius(rr(14.0)).border(p.hair, t.border);
     for (i, r) in rows.into_iter().enumerate() {
         if i > 0 {
             list = list.child(
@@ -3232,7 +3872,16 @@ fn settings_rows_panel(s: &Refect, p: Paint) -> El {
         }
         list = list.child(r);
     }
-    list
+    // The settings card can grow taller than a minimum-height window, so it scrolls
+    // inside the bounded settings column.
+    col()
+        .key("settings-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(12.0)
+        .child(list)
 }
 
 fn setting_row(key: &str, title: &str, desc: &str, control: El, p: Paint) -> El {
@@ -3293,7 +3942,7 @@ fn setting_status(key: &str, label: &str, dot: Color, p: Paint) -> El {
 }
 
 fn setting_button(
-    key: &str,
+    key: impl Into<String>,
     label: &str,
     p: Paint,
     on_press: impl Fn(&mut Refect, &mut Tx) + 'static,
@@ -3312,6 +3961,7 @@ fn setting_button(
         .hover(t.accent.alpha(0.24))
         .press(t.press)
         .motion(motion::SNAPPY)
+        .press_scale(0.96)
         .on_press_tx(on_press)
         .child(
             text(label.to_string())
@@ -3322,7 +3972,7 @@ fn setting_button(
 }
 
 fn ghost_button(
-    key: &str,
+    key: impl Into<String>,
     label: &str,
     p: Paint,
     on_press: impl Fn(&mut Refect, &mut Tx) + 'static,
@@ -3342,6 +3992,7 @@ fn ghost_button(
         .hover(t.hover)
         .press(t.press)
         .motion(motion::SNAPPY)
+        .press_scale(0.96)
         .on_press_tx(on_press)
         .child(
             text(label.to_string())
@@ -3410,14 +4061,27 @@ fn audio_rows(s: &Refect, p: Paint) -> Vec<El> {
 }
 
 fn appearance_rows(s: &Refect, p: Paint) -> Vec<El> {
-    let mut rows = vec![
-        setting_row(
-            "theme",
+    let mut rows = vec![setting_row(
+        "theme",
+        "Color scheme",
+        "Follow the desktop's light or dark preference, lock light or dark, or follow the theme selected in Omarchy.",
+        theme_control(s, p),
+        p,
+    )];
+    if s.theme_mode != ThemeMode::Omarchy {
+        let desc = format!(
+            "Choose one of {} extra color themes with its own light and dark palette, or keep Default to use your accent color.",
+            crate::theme_data::THEMES.len()
+        );
+        rows.push(setting_row(
+            "theme-pack",
             "Theme",
-            "Use a fixed light or dark palette, the desktop preference, or follow Omarchy.",
-            theme_control(s, p),
+            &desc,
+            theme_picker_control(s, p),
             p,
-        ),
+        ));
+    }
+    rows.extend([
         setting_row(
             "accent",
             "Accent color",
@@ -3446,7 +4110,7 @@ fn appearance_rows(s: &Refect, p: Paint) -> Vec<El> {
             corner_control(s, p),
             p,
         ),
-    ];
+    ]);
     if s.theme_mode == ThemeMode::Omarchy {
         rows.push(omarchy_row(s, p));
     }
@@ -3466,6 +4130,243 @@ fn theme_control(s: &Refect, p: Paint) -> El {
         .map(|m| (m.key(), m.label(), s.theme_mode == m))
         .collect();
     segmented("setting-theme", "Theme", &options, p, |s, i, tx| s.set_theme_mode(ThemeMode::ALL[i], tx))
+}
+
+/// Width, height and five colour bands of a theme preview strip: page, card, raised
+/// surface and two syntax accents, matching the compact theme pickers of code editors.
+fn theme_strip_colors(pack: Option<&crate::theme_data::ThemePack>, dark: bool, p: Paint) -> [Color; 5] {
+    match pack {
+        None => [p.c.bg, p.c.panel, p.c.panel_hi, p.c.accent, p.c.ok],
+        Some(pack) => {
+            let pal = extra_palette(pack, dark);
+            let src = if dark { &pack.dark } else { &pack.light };
+            let t1 = if src.tint1.is_empty() { pal.accent } else { hex_color(src.tint1) };
+            let t2 = if src.tint2.is_empty() { pal.ok } else { hex_color(src.tint2) };
+            [pal.bg, pal.panel, pal.panel_hi, t1, t2]
+        }
+    }
+}
+
+fn theme_strip(key: &str, colors: [Color; 5]) -> El {
+    let widths = [7.0, 21.0, 4.0, 2.0, 2.0];
+    let mut strip = row()
+        .key(key)
+        .size(36.0, 11.0)
+        .radius(rr(3.0))
+        .clip_rounded(rr(3.0))
+        .a11y_hidden();
+    for (i, (w, color)) in widths.into_iter().zip(colors).enumerate() {
+        strip = strip
+            .child(el().key(format!("{key}-{i}")).w(w).h_full().fill(color).a11y_hidden());
+    }
+    strip
+}
+
+fn theme_picker_name(s: &Refect) -> String {
+    if s.theme_pack.is_empty() {
+        "Default".to_string()
+    } else {
+        crate::theme_data::find(&s.theme_pack).name.to_string()
+    }
+}
+
+/// Compact theme dropdown trigger: preview strip, theme name and a chevron that turns
+/// while the searchable theme list is open.
+fn theme_picker_control(s: &Refect, p: Paint) -> El {
+    let t = p.c;
+    let pack = if s.theme_pack.is_empty() {
+        None
+    } else {
+        Some(crate::theme_data::find(&s.theme_pack))
+    };
+    let colors = theme_strip_colors(pack, p.dark, p);
+    let name = theme_picker_name(s);
+    let open = s.show_theme_menu;
+    row()
+        .key("setting-theme-picker")
+        .role("button")
+        .label(format!("Theme: {name}. Open theme picker"))
+        .focusable(true)
+        .h(32.0)
+        .pl(8.0)
+        .pr(7.0)
+        .gap(8.0)
+        .radius(rr(8.0))
+        .center_y()
+        .fill(if open { t.panel_hi } else { t.track })
+        .border(p.hair, if open { t.accent } else { t.border })
+        .hover(t.hover)
+        .press(t.press)
+        .motion(motion::SNAPPY)
+        .press_scale(0.97)
+        .on_press_tx(|s: &mut Refect, tx: &mut Tx| s.toggle_theme_menu(tx))
+        .child(theme_strip("theme-strip-current", colors))
+        .child(
+            text(name)
+                .key("label")
+                .font(ts(12.0, 500.0))
+                .color(t.text)
+                .max_w(128.0)
+                .truncate()
+                .a11y_hidden(),
+        )
+        .child(
+            rune::icon(&ic::CHEVRON_DOWN, 11.0)
+                .key("chev")
+                .color(if open { t.text } else { t.muted })
+                .rotate(if open { std::f32::consts::PI } else { 0.0 })
+                .a11y_hidden(),
+        )
+}
+
+/// Floating theme picker opened from the Theme row: a search box above a scrollable
+/// list of themes, each shown with a colour preview strip. Anchored to the trigger at
+/// the window root so it overlays the settings rows below without clipping.
+fn theme_menu(s: &Refect, p: Paint) -> El {
+    use crate::theme_data::ThemePack;
+    let t = p.c;
+    let q = s.theme_query.text.trim().to_lowercase();
+    let active_id = if s.theme_pack.is_empty() {
+        ""
+    } else {
+        crate::theme_data::find(&s.theme_pack).id
+    };
+    let mut options: Vec<Option<&'static ThemePack>> = Vec::new();
+    if q.is_empty() || "default".contains(&q) {
+        options.push(None);
+    }
+    for pack in crate::theme_data::THEMES {
+        if q.is_empty() || pack.name.to_lowercase().contains(&q) || pack.id.contains(&q) {
+            options.push(Some(pack));
+        }
+    }
+    let mut list = col()
+        .key("theme-option-list")
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .max_h(288.0)
+        .gap(1.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(8.0);
+    let mut shown = 0usize;
+    for opt in options {
+        shown += 1;
+        let (id, name, colors, on) = match opt {
+            None => (
+                "default".to_string(),
+                "Default".to_string(),
+                theme_strip_colors(None, p.dark, p),
+                active_id.is_empty(),
+            ),
+            Some(pack) => (
+                pack.id.to_string(),
+                pack.name.to_string(),
+                theme_strip_colors(Some(pack), p.dark, p),
+                pack.id == active_id,
+            ),
+        };
+        let press_id = id.clone();
+        list = list.child(
+            row()
+                .key(format!("theme-option-{id}"))
+                .role("radio")
+                .label(format!("{name} theme"))
+                .checked(on)
+                .focusable(true)
+                .w_full()
+                .h(30.0)
+                .px(8.0)
+                .gap(9.0)
+                .radius(rr(7.0))
+                .center_y()
+                .fill(if on { t.panel_hi } else { Color::TRANSPARENT })
+                .hover(t.hover)
+                .press(t.press)
+                .motion(motion::SNAPPY)
+                .press_scale(0.985)
+                .on_press_tx(move |s: &mut Refect, tx: &mut Tx| s.set_theme_pack(&press_id, tx))
+                .child(theme_strip(&format!("theme-strip-{id}"), colors))
+                .child(
+                    text(name)
+                        .key("label")
+                        .font(ts(12.5, if on { 550.0 } else { 450.0 }))
+                        .color(if on { t.text } else { t.muted })
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate()
+                        .a11y_hidden(),
+                )
+                .child(
+                    rune::icon(&ic::CHECK, 12.0)
+                        .key("check")
+                        .color(if on { t.accent } else { Color::TRANSPARENT })
+                        .a11y_hidden(),
+                ),
+        );
+    }
+    if shown == 0 {
+        list = list.child(
+            row()
+                .key("theme-no-matches")
+                .w_full()
+                .h(46.0)
+                .px(8.0)
+                .center_y()
+                .child(
+                    text(format!("No themes match \"{}\"", s.theme_query.text.trim()))
+                        .font(ts(12.0, 450.0))
+                        .color(t.muted)
+                        .truncate()
+                        .a11y_hidden(),
+                ),
+        );
+    }
+    let search = row()
+        .key("theme-search-box")
+        .w_full()
+        .h(32.0)
+        .px(9.0)
+        .gap(7.0)
+        .radius(rr(8.0))
+        .fill(t.track)
+        .border(p.hair, t.border_soft)
+        .center_y()
+        .child(rune::icon(&ic::MAGNIFYING_GLASS, 14.0).key("icon").color(t.faint).a11y_hidden())
+        .child(
+            text_input(&s.theme_query, ts(12.5, 400.0))
+                .key("theme-search")
+                .single_line()
+                .grow(1.0)
+                .min_w(0.0)
+                .color(t.text)
+                .placeholder("Search themes", t.faint)
+                .on_edit(|s: &mut Refect| &mut s.theme_query),
+        );
+    let menu_fill = t.rail.mix(t.panel, 0.72);
+    col()
+        .key("theme-menu")
+        .w(304.0)
+        .shrink()
+        .min_h(0.0)
+        .anchored_fit("setting-theme-picker", rune::Side::Bottom, Align::End, 6.0)
+        .fill(menu_fill)
+        .radius(rr(12.0))
+        .border(p.hair, t.border)
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 12.0,
+            blur: 36.0,
+            spread: 0.0,
+            color: Color::BLACK.alpha(if p.dark { 0.48 } else { 0.18 }),
+            inset: false,
+        })
+        .padding(6.0)
+        .gap(6.0)
+        .motion(motion::SNAPPY)
+        .transition(Transition::offset(0.0, -5.0).combined(Transition::opacity()))
+        .child(search)
+        .child(list)
 }
 
 fn font_control(s: &Refect, p: Paint) -> El {
@@ -3519,6 +4420,20 @@ fn accent_control(s: &Refect, p: Paint) -> El {
             .a11y_hidden()
             .child(el().key("swatch").size(18.0, 18.0).radius(9.0).fill(swatch))
             .child(text("From Omarchy").font(ts(12.0, 500.0)).color(t.muted));
+    }
+    if !s.theme_pack.is_empty() {
+        let pack = crate::theme_data::find(&s.theme_pack);
+        return row()
+            .key("setting-accent")
+            .gap(8.0)
+            .center_y()
+            .a11y_hidden()
+            .child(el().key("swatch").size(18.0, 18.0).radius(9.0).fill(t.accent))
+            .child(
+                text(format!("From {}", pack.name))
+                    .font(ts(12.0, 500.0))
+                    .color(t.muted),
+            );
     }
     let mut swatches = row().key("setting-accent").role("radiogroup").label("Accent color").gap(6.0).center_y();
     for accent in Accent::ALL {
@@ -3676,7 +4591,8 @@ fn equalizer_rows(s: &Refect, p: Paint) -> Vec<El> {
 
 fn preset_rows(s: &Refect, p: Paint) -> Vec<El> {
     let t = p.c;
-    let count = format!("{} presets", s.entries.len());
+    let installed_count = s.entries.iter().filter(|e| s.is_installed(e)).count();
+    let count = format!("{installed_count} installed");
     let output = output_label_of(s, &s.output);
     let opened = s.preset.name.as_str();
     let linked = s.autoload.get(&s.output).cloned();
@@ -3760,6 +4676,13 @@ fn preset_rows(s: &Refect, p: Paint) -> Vec<El> {
             p,
         ),
         setting_row(
+            "library",
+            "Preset library",
+            "Install or remove bundled AutoEQ corrections. Removed presets stay in the catalog and are hidden in the app and plugin.",
+            setting_button("setting-open-library", "Browse presets", p, |s, tx| s.set_view(Workspace::Catalog, tx)),
+            p,
+        ),
+        setting_row(
             "folders",
             "Reload presets",
             "Scan bundled AutoEQ choices plus JSON files in ~/.config/refect/presets.",
@@ -3768,8 +4691,8 @@ fn preset_rows(s: &Refect, p: Paint) -> Vec<El> {
         ),
         setting_row(
             "count",
-            "Available presets",
-            "Selections currently listed in the sidebar: AutoEQ and My presets.",
+            "Installed presets",
+            "Selections currently listed in the sidebar and plugin: installed AutoEQ and My presets.",
             setting_value("setting-count", &count, t.text),
             p,
         ),

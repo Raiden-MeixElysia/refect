@@ -204,6 +204,7 @@ pub fn status_data(s: &Refect) -> Value {
         .entries
         .iter()
         .enumerate()
+        .filter(|(_, e)| s.is_installed(e))
         .map(|(i, e)| {
             json!({
                 "index": i,
@@ -211,6 +212,7 @@ pub fn status_data(s: &Refect) -> Value {
                 "group": e.group.title(),
                 "group_key": e.group.key(),
                 "active": s.current == Some(i),
+                "modified": s.is_entry_modified(i),
             })
         })
         .collect();
@@ -249,7 +251,11 @@ fn find_preset_index(s: &Refect, query: &str) -> Result<usize, String> {
     if q.is_empty() {
         return Err("preset name is required".into());
     }
-    if let Some(i) = s.entries.iter().position(|e| e.preset.name.eq_ignore_ascii_case(q)) {
+    if let Some(i) = s
+        .entries
+        .iter()
+        .position(|e| s.is_installed(e) && e.preset.name.eq_ignore_ascii_case(q))
+    {
         return Ok(i);
     }
     let needle = q.to_lowercase();
@@ -257,12 +263,48 @@ fn find_preset_index(s: &Refect, query: &str) -> Result<usize, String> {
         .entries
         .iter()
         .enumerate()
-        .filter(|(_, e)| e.preset.name.to_lowercase().contains(&needle))
+        .filter(|(_, e)| s.is_installed(e) && e.preset.name.to_lowercase().contains(&needle))
         .map(|(i, _)| i)
         .collect();
     match hits.len() {
         1 => Ok(hits[0]),
-        0 => Err(format!("no preset matching \"{q}\"")),
+        0 => {
+            if s.entries.iter().any(|e| e.preset.name.to_lowercase().contains(&needle)) {
+                Err(format!("preset \"{q}\" is not installed; run `refect-cli install \"{q}\"` first"))
+            } else {
+                Err(format!("no preset matching \"{q}\""))
+            }
+        }
+        _ => {
+            let names: Vec<&str> = hits.iter().take(6).map(|i| s.entries[*i].preset.name.as_str()).collect();
+            Err(format!("ambiguous preset \"{q}\": {}", names.join(", ")))
+        }
+    }
+}
+
+fn find_catalog_index(s: &Refect, query: &str) -> Result<usize, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Err("preset name is required".into());
+    }
+    if let Some(i) = s
+        .entries
+        .iter()
+        .position(|e| e.group == Group::AutoEq && e.preset.name.eq_ignore_ascii_case(q))
+    {
+        return Ok(i);
+    }
+    let needle = q.to_lowercase();
+    let hits: Vec<usize> = s
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.group == Group::AutoEq && e.preset.name.to_lowercase().contains(&needle))
+        .map(|(i, _)| i)
+        .collect();
+    match hits.len() {
+        1 => Ok(hits[0]),
+        0 => Err(format!("no bundled preset matching \"{q}\"")),
         _ => {
             let names: Vec<&str> = hits.iter().take(6).map(|i| s.entries[*i].preset.name.as_str()).collect();
             Err(format!("ambiguous preset \"{q}\": {}", names.join(", ")))
@@ -276,6 +318,31 @@ pub fn handle(s: &mut Refect, cmd: Value, tx: &mut Tx) -> Value {
             "ping" => Ok(json!({"pong": true})),
             "appearance" => Ok(crate::view::appearance_data(s)),
             "status" => Ok(status_data(s)),
+            "catalog" => {
+                let list: Vec<Value> = s
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.group == Group::AutoEq)
+                    .map(|(i, e)| {
+                        json!({
+                            "index": i,
+                            "name": e.preset.name,
+                            "installed": s.installed.contains(&e.preset.name),
+                            "modified": s.is_entry_modified(i),
+                        })
+                    })
+                    .collect();
+                Ok(json!({"presets": list}))
+            }
+            "install" | "uninstall" | "remove" => {
+                let name = cmd.get("name").and_then(Value::as_str).unwrap_or("");
+                let i = find_catalog_index(s, name)?;
+                let target = s.entries[i].preset.name.clone();
+                let on = cmd.get("cmd").and_then(Value::as_str) == Some("install");
+                s.set_installed(&target, on, tx);
+                Ok(status_data(s))
+            }
             "rescan" => {
                 s.rescan(tx);
                 Ok(status_data(s))
@@ -331,11 +398,21 @@ pub fn handle(s: &mut Refect, cmd: Value, tx: &mut Tx) -> Value {
                 }
                 Ok(status_data(s))
             }
-            "reset" => {
-                if s.current.is_none() {
-                    return Err("no preset is selected to reset".into());
+            "reset" | "revert" => {
+                let named = cmd
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty());
+                if let Some(name) = named {
+                    let i = find_preset_index(s, name)?;
+                    s.revert_preset(i, tx);
+                } else {
+                    if s.current.is_none() {
+                        return Err("no preset is selected to reset".into());
+                    }
+                    s.reset_preset(tx);
                 }
-                s.reset_preset(tx);
                 Ok(status_data(s))
             }
             "preamp" => {

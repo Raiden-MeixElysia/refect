@@ -1,0 +1,5 @@
+title: Refect Documentation
+description: Guides for the Refect desktop equalizer, presets, CLI and Omarchy plugin.
+theme: jekyll-theme-minimal
+markdown: kramdown
+permalink: pretty

@@ -129,7 +129,8 @@ See [CLI.md](CLI.md) for the full command list.
 - **Shared appearance**: `appearance_data` emits resolved colors, corner factor, font,
   text scale, reduced-motion flag and theme pack id/name. The plugin receives the same
   appearance through status, so both windows always match.
-- **Painting**: the workspace, settings and sidebar use plain theme surfaces. Text is
+- **Painting**: the main workspace has a broad, low-opacity radial glow in the active
+  theme's accent color. Settings and the sidebar use plain theme surfaces, and text is
   drawn crisp with no drop shadow.
 
 Implementation details and the theme list are in [THEMES.md](THEMES.md).
@@ -146,8 +147,8 @@ Implementation details and the theme list are in [THEMES.md](THEMES.md).
   measured from final layout width, and the sidebar glides open/closed with the same
   spring; both snap under reduced motion or when `sidebar_animation` is off. All major
   surfaces also use Rune's motion presets and transitions (tile-dependent scale, press
-  feedback, cross-fades, anchored menu entrance), with reduced motion propagated to the
-  plugin.
+  feedback, quick fades between workspaces and settings tabs, anchored menu entrance),
+  with reduced motion propagated to the plugin.
 - Text scales with the text-size setting; long names truncate or wrap rather than
   colliding, and the settings card scrolls when it exceeds the window height.
 - Selected preset rows deliberately avoid a filled panel: a slim accent bar marks the

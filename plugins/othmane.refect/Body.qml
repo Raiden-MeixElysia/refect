@@ -3,7 +3,7 @@ import QtQuick.Effects
 import QtQuick.Shapes
 
 // Refect's bar panel, drawn in the compact style of Omarchy's Local AI panel
-// with a plain surface behind the header.
+// with a soft theme-accent glow behind the header.
 // Colours, corner softness and typography follow the running
 // app's resolved appearance; the Vercel palette is the offline fallback.
 // Every length is in Refect panel units, times `u`. The card is laid out at
@@ -23,7 +23,7 @@ FocusScope {
   property bool reduceMotion: false
   property real reveal: 0
   Behavior on reveal {
-    NumberAnimation { duration: body.reduceMotion ? 0 : 220; easing.type: Easing.OutCubic }
+    NumberAnimation { duration: body.reduceMotion ? 0 : 160; easing.type: Easing.OutCubic }
   }
   readonly property real pad: 16 * u
   readonly property real hair: Math.max(1, Math.round(u))
@@ -458,6 +458,32 @@ FocusScope {
     color: body.cBg
   }
 
+  Shape {
+    id: ambientGlow
+    x: 0; y: 0
+    width: body.width
+    height: Math.min(body.height, Math.round(250 * body.u))
+    ShapePath {
+      strokeWidth: 0
+      fillGradient: RadialGradient {
+        centerX: ambientGlow.width * 0.80
+        centerY: ambientGlow.height * 0.02
+        centerRadius: Math.max(ambientGlow.width * 0.86, ambientGlow.height * 1.25)
+        focalX: centerX
+        focalY: centerY
+        focalRadius: 0
+        GradientStop { position: 0; color: Qt.rgba(body.cAccent.r, body.cAccent.g, body.cAccent.b, body.darkTheme ? 0.14 : 0.085) }
+        GradientStop { position: 0.55; color: Qt.rgba(body.cAccent.r, body.cAccent.g, body.cAccent.b, body.darkTheme ? 0.0476 : 0.0289) }
+        GradientStop { position: 1; color: Qt.rgba(body.cBg.r, body.cBg.g, body.cBg.b, 0) }
+      }
+      PathRectangle {
+        x: 0; y: 0
+        width: ambientGlow.width
+        height: ambientGlow.height
+      }
+    }
+  }
+
   // ---------------------------------------------------------------- header
 
   Rectangle {
@@ -769,7 +795,7 @@ FocusScope {
                   scale: prow.active ? 1 : 0.55
                   Behavior on opacity { NumberAnimation { duration: body.reduceMotion ? 0 : 150 } }
                   Behavior on scale {
-                    NumberAnimation { duration: body.reduceMotion ? 0 : 200; easing.type: Easing.OutBack }
+                  NumberAnimation { duration: body.reduceMotion ? 0 : 150; easing.type: Easing.OutCubic }
                   }
                 }
               }
@@ -880,7 +906,7 @@ FocusScope {
                 scale: orow.modelData.selected === true ? 1 : 0.4
                 Behavior on opacity { NumberAnimation { duration: body.reduceMotion ? 0 : 150 } }
                 Behavior on scale {
-                  NumberAnimation { duration: body.reduceMotion ? 0 : 180; easing.type: Easing.OutBack }
+                  NumberAnimation { duration: body.reduceMotion ? 0 : 140; easing.type: Easing.OutCubic }
                 }
               }
             }
@@ -942,7 +968,7 @@ FocusScope {
         readonly property bool shown: body.outputs.length > 1 || body.autoloadOn || body.linkedPreset !== ""
         height: shown ? 52 * body.u : 0
         Behavior on height {
-          NumberAnimation { duration: body.reduceMotion ? 0 : 200; easing.type: Easing.OutCubic }
+          NumberAnimation { duration: body.reduceMotion ? 0 : 150; easing.type: Easing.OutCubic }
         }
 
         ToggleTile {
@@ -955,7 +981,7 @@ FocusScope {
           on: body.autoloadOn
           action: "autoload"
           interactive: body.canLink
-          Behavior on opacity { NumberAnimation { duration: body.reduceMotion ? 0 : 160 } }
+          Behavior on opacity { NumberAnimation { duration: body.reduceMotion ? 0 : 130 } }
         }
       }
 

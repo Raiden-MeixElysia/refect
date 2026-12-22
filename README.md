@@ -8,15 +8,16 @@ A standalone 10-band parametric equalizer for Linux, built with [Rune](https://g
 
 - 10-band parametric EQ with response curve, faders, band inspector, preamp, bypass, and auto preamp
 - PipeWire engine with live output/device switching and automatic output follow; a background worker polls hardware so the window never blocks
-- Preset library: bundled AutoEQ corrections stay hidden until you install them; saved and imported JSON presets always appear under My presets
+- Preset library: bundled AutoEQ corrections stay hidden until you install them; a downloadable OPRA catalog adds 12,594 headphone EQ profiles without placing them in the app binary
 - Per-preset drafts: switching presets keeps unsaved edits; edited presets show a pencil and a revert action only when they differ from the saved copy
 - Sidebar can be hidden and kept hidden; narrow or tiled windows collapse it into a floating drawer and move title actions into an overflow menu
 - Appearance: color scheme (System, Dark, Light, Omarchy), 46 extra named themes with a searchable dropdown picker and color preview strips, accent, interface font, text size, corner radius, animated sidebar, graph toggles, and reduced motion; Vercel is the first-run theme
 - Live Omarchy theme following; the app and plugin share the same resolved palette, corners, font and text scale
-- Plain page and sidebar surfaces with crisp text and no text shadow
+- Soft theme-accent glow behind the main workspace and plugin header, with a plain sidebar and crisp text
 - Preset library view to install/remove bundled AutoEQ presets from the app and plugin
 - Omarchy bar plugin with quick preset switching, bypass, auto preamp, output selection, auto output, and autoload controls
 - `refect-cli` for scripting and IPC control of the running app, plus offline preset editing
+- Simple preset creation with an Advanced section for the graph and exact filter controls
 - Single running instance and one tray icon
 
 | Response curve | Extra theme picker |
@@ -93,6 +94,11 @@ See [docs/CLI.md](docs/CLI.md) for the full command list and JSON formats.
 
 ## Documentation
 
+The full manual is a GitHub Pages site built from `docs/`: **[Refect Documentation](https://wixisse.github.io/refect/)**. The docs workflow deploys updates from `main`.
+
+- [Preset guide](docs/PRESETS.md) — browse, install, create, edit and remove presets
+- [JSON guide](docs/JSON.md) — Refect, EasyEffects, AutoEQ, settings and status data
+- [Build guide](docs/BUILDING.md) — build and install Refect
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — app structure, audio engine, IPC, status mirror, presets, layout and motion
 - [docs/THEMES.md](docs/THEMES.md) — color schemes, extra themes, picker behavior and shared appearance data
 - [docs/CLI.md](docs/CLI.md) — `refect-cli` commands, offline presets, appearance JSON and file locations

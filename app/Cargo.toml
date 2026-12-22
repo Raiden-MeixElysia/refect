@@ -10,3 +10,4 @@ rune = { workspace = true, features = ["native-file-dialog"] }
 refect-dsp = { path = "../crates/refect-dsp" }
 refect-audio = { path = "../crates/refect-audio" }
 serde_json = { workspace = true }
+ureq = "3.6"

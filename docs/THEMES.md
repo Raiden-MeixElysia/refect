@@ -88,8 +88,8 @@ This mirrors the compact theme pickers of code editors and makes themes easy to 
 
 An extra theme replaces all roles used by the window and the plugin: page/card/raised
 surfaces, rail, text/muted/faint, borders, hover/press/track, accent and status colors.
-The app, sidebar, dock and plugin use plain surfaces from the resolved palette in
-`status.appearance`.
+The main workspace and plugin header add a broad, low-opacity radial glow in the resolved
+accent color. The sidebar and dock keep plain surfaces from `status.appearance`.
 
 ## Other appearance controls
 

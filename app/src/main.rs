@@ -36,6 +36,19 @@ pub enum Workspace {
     Settings,
 }
 
+/// Small metadata row from the online catalog index. Preset values are fetched only
+/// when a user installs a row, so the 12k-entry library stays out of the app bundle.
+#[derive(Clone, Debug)]
+pub(crate) struct OnlineCatalogEntry {
+    pub id: String,
+    pub name: String,
+    pub creator: String,
+    pub details: String,
+    pub path: String,
+    /// Cached search text keeps per-frame filtering from allocating lowercase strings.
+    pub search: String,
+}
+
 /// Sections of the settings page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -191,6 +204,14 @@ pub struct Refect {
     pub drafts: BTreeMap<(Group, String), Preset>,
     /// Search query in the preset library (catalog) workspace.
     pub catalog_query: TextEdit,
+    /// Name-and-attribution index fetched from the project catalog on demand.
+    pub(crate) online_catalog: Vec<OnlineCatalogEntry>,
+    pub online_catalog_loaded: bool,
+    pub online_catalog_loading: bool,
+    pub online_catalog_error: Option<String>,
+    online_catalog_rx: Option<std::sync::mpsc::Receiver<Result<Vec<OnlineCatalogEntry>, String>>>,
+    online_download_rx: Option<std::sync::mpsc::Receiver<Result<Preset, String>>>,
+    pub online_download_name: Option<String>,
     /// Narrow-window sidebar drawer state and title action overflow menu.
     pub sidebar_open: bool,
     /// Wide-window sidebar visibility, persisted in settings.json.
@@ -206,6 +227,8 @@ pub struct Refect {
     pub action_error: Option<String>,
     /// Draft name and validation message for the New preset workspace.
     pub new_name: TextEdit,
+    /// Show full curve and filter controls while building a preset.
+    pub create_advanced: bool,
     pub new_error: Option<String>,
     /// Confirmation shown under the New preset bar, for example after importing a JSON file.
     pub new_note: Option<String>,
@@ -218,6 +241,115 @@ pub struct Refect {
     pub seen_change: u64,
     /// Latest audio snapshots produced off the UI thread by the background sync worker.
     pub snapshot_rx: Option<std::sync::mpsc::Receiver<system::Snapshot>>,
+}
+
+const ONLINE_CATALOG_BASE: &str =
+    "https://raw.githubusercontent.com/wixisse/refect/main/catalog/opra";
+const ONLINE_CATALOG_URL: &str = "https://raw.githubusercontent.com/wixisse/refect/main/catalog/opra/index.json";
+
+fn online_catalog_cache_path() -> std::path::PathBuf {
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".cache")))
+        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+    cache.join("refect/catalog-index.json")
+}
+
+fn fetch_text(url: &str) -> Result<String, String> {
+    let response = ureq::get(url)
+        .call()
+        .map_err(|error| format!("download failed: {error}"))?;
+    let text = response
+        .into_body()
+        .read_to_string()
+        .map_err(|error| format!("could not read download: {error}"))?;
+    if text.len() > 32 * 1024 * 1024 {
+        return Err("catalog response is larger than 32 MiB".into());
+    }
+    Ok(text)
+}
+
+fn parse_online_catalog(text: &str) -> Result<Vec<OnlineCatalogEntry>, String> {
+    let value: serde_json::Value = serde_json::from_str(text)
+        .map_err(|error| format!("online catalog JSON is invalid: {error}"))?;
+    let rows = value
+        .get("entries")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("online catalog has no entries array")?;
+    if rows.len() > 100_000 {
+        return Err("online catalog contains too many entries".into());
+    }
+    let mut entries = Vec::with_capacity(rows.len());
+    for row in rows {
+        let field = |key: &str| row.get(key).and_then(serde_json::Value::as_str);
+        let (Some(id), Some(name), Some(vendor), Some(product), Some(creator), Some(details), Some(path)) = (
+            field("id"), field("name"), field("vendor"), field("product"), field("creator"), field("details"), field("path"),
+        ) else { continue };
+        let (vendor, product, creator, details) = (vendor.to_string(), product.to_string(), creator.to_string(), details.to_string());
+        let search = format!("{} {} {} {}", name.to_lowercase(), vendor.to_lowercase(), product.to_lowercase(), format!("{} {}", creator, details).to_lowercase());
+        entries.push(OnlineCatalogEntry {
+            id: id.to_string(),
+            name: name.to_string(),
+            creator,
+            details,
+            path: path.to_string(),
+            search,
+        });
+    }
+    if entries.is_empty() && !rows.is_empty() {
+        return Err("online catalog entries do not match the supported schema".into());
+    }
+    Ok(entries)
+}
+
+fn poll_online_catalog(s: &mut Refect, tx: &mut Tx) -> bool {
+    use std::sync::mpsc::TryRecvError;
+    let mut changed = false;
+    let catalog = s.online_catalog_rx.as_ref().and_then(|rx| match rx.try_recv() {
+        Ok(result) => Some(result),
+        Err(TryRecvError::Disconnected) => Some(Err("catalog download worker stopped".into())),
+        Err(TryRecvError::Empty) => None,
+    });
+    if let Some(result) = catalog {
+        s.online_catalog_rx = None;
+        s.online_catalog_loading = false;
+        s.online_catalog_loaded = true;
+        match result {
+            Ok(entries) => {
+                s.online_catalog = entries;
+                s.online_catalog_error = None;
+            }
+            Err(error) => s.online_catalog_error = Some(error),
+        }
+        changed = true;
+    }
+
+    let downloaded = s.online_download_rx.as_ref().and_then(|rx| match rx.try_recv() {
+        Ok(result) => Some(result),
+        Err(TryRecvError::Disconnected) => Some(Err("preset download worker stopped".into())),
+        Err(TryRecvError::Empty) => None,
+    });
+    if let Some(result) = downloaded {
+        s.online_download_rx = None;
+        let expected_name = s.online_download_name.take().unwrap_or_default();
+        match result {
+            Ok(preset) => {
+                if !s.entries.iter().any(|entry| entry.preset.name.eq_ignore_ascii_case(&expected_name)) {
+                    match presets::save_preset(&preset) {
+                        Ok(_) => {
+                            s.entries = presets::load_library();
+                            s.online_catalog_error = None;
+                        }
+                        Err(error) => s.online_catalog_error = Some(format!("Could not save preset: {error}")),
+                    }
+                }
+            }
+            Err(error) => s.online_catalog_error = Some(format!("Could not download preset: {error}")),
+        }
+        changed = true;
+        tx.instant();
+    }
+    changed
 }
 
 impl Refect {
@@ -277,6 +409,13 @@ impl Refect {
             installed: BTreeSet::new(),
             drafts: BTreeMap::new(),
             catalog_query: TextEdit::new(""),
+            online_catalog: Vec::new(),
+            online_catalog_loaded: false,
+            online_catalog_loading: false,
+            online_catalog_error: None,
+            online_catalog_rx: None,
+            online_download_rx: None,
+            online_download_name: None,
             sidebar_open: false,
             sidebar_pinned: true,
             sidebar_animation: true,
@@ -285,6 +424,7 @@ impl Refect {
             auto_output: true,
             action_error: None,
             new_name: TextEdit::new(""),
+            create_advanced: false,
             new_error: None,
             new_note: None,
             new_backup: None,
@@ -507,6 +647,84 @@ impl Refect {
         }
         let on = !self.installed.contains(&e.preset.name);
         self.set_installed(&e.preset.name, on, tx);
+    }
+
+    pub fn start_online_catalog(&mut self) {
+        if self.online_catalog_loaded || self.online_catalog_loading {
+            return;
+        }
+        self.online_catalog_loading = true;
+        let (send, receive) = std::sync::mpsc::channel();
+        self.online_catalog_rx = Some(receive);
+        std::thread::spawn(move || {
+            let cache = online_catalog_cache_path();
+            let loaded = fetch_text(ONLINE_CATALOG_URL).and_then(|text| {
+                if let Some(parent) = cache.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                    let tmp = cache.with_extension("json.tmp");
+                    if std::fs::write(&tmp, &text).is_ok() {
+                        let _ = std::fs::rename(&tmp, &cache);
+                    }
+                }
+                parse_online_catalog(&text)
+            });
+            let result = loaded.or_else(|network_error| {
+                std::fs::read_to_string(&cache)
+                    .map_err(|error| format!("{network_error}; cached catalog unavailable: {error}"))
+                    .and_then(|text| parse_online_catalog(&text))
+            });
+            let _ = send.send(result);
+        });
+    }
+
+    pub fn refresh_online_catalog(&mut self) {
+        self.online_catalog_loaded = false;
+        self.online_catalog_error = None;
+        self.start_online_catalog();
+    }
+
+    pub(crate) fn download_online_preset(&mut self, row: OnlineCatalogEntry) {
+        if self.online_download_rx.is_some() {
+            return;
+        }
+        self.online_catalog_error = None;
+        self.online_download_name = Some(row.name.clone());
+        let (send, receive) = std::sync::mpsc::channel();
+        self.online_download_rx = Some(receive);
+        let url = format!("{ONLINE_CATALOG_BASE}/{}", row.path);
+        let expected_name = row.name;
+        std::thread::spawn(move || {
+            let result = fetch_text(&url).and_then(|text| {
+                let mut preset = refect_dsp::preset::parse_any(&text, &expected_name)?;
+                preset.name = expected_name;
+                Ok(presets::normalize(preset))
+            });
+            let _ = send.send(result);
+        });
+    }
+
+    pub fn remove_online_preset(&mut self, name: &str, tx: &mut Tx) {
+        let Some(entry) = self.entries.iter().find(|entry| {
+            entry.group == Group::Saved && entry.preset.name.eq_ignore_ascii_case(name)
+        }).cloned() else { return };
+        match presets::delete_saved(&entry.preset.name) {
+            Ok(_) => {
+                self.drafts.remove(&Self::entry_key(&entry));
+                self.autoload.retain(|_, linked| !linked.eq_ignore_ascii_case(&entry.preset.name));
+                if self.current.and_then(|i| self.entries.get(i)).is_some_and(|current| {
+                    current.group == Group::Saved && current.preset.name == entry.preset.name
+                }) {
+                    self.current = None;
+                    self.preset = flat("Flat");
+                    self.after_preset_change();
+                }
+                self.entries = presets::load_library();
+                self.save_prefs();
+                self.online_catalog_error = None;
+            }
+            Err(error) => self.online_catalog_error = Some(format!("Could not remove preset: {error}")),
+        }
+        tx.instant();
     }
 
     pub fn toggle_sidebar(&mut self, tx: &mut Tx) {
@@ -773,7 +991,7 @@ impl Refect {
             }
             self.show_theme_menu = false;
             self.view = view;
-            tx.instant();
+            tx.animated();
         }
     }
 
@@ -793,6 +1011,7 @@ impl Refect {
         self.preset = flat("Flat");
         self.after_preset_change();
         self.new_name = TextEdit::new("");
+        self.create_advanced = false;
         self.new_error = None;
         self.new_note = None;
         self.view = Workspace::Create;
@@ -803,6 +1022,11 @@ impl Refect {
             self.begin_new();
             tx.instant();
         }
+    }
+
+    pub fn toggle_create_advanced(&mut self, tx: &mut Tx) {
+        self.create_advanced = !self.create_advanced;
+        tx.instant();
     }
 
     /// Empty the new-preset draft back to a flat response.
@@ -887,6 +1111,7 @@ impl Refect {
             }
         }
         self.new_name = TextEdit::new("");
+        self.create_advanced = false;
         self.new_error = None;
         self.new_note = None;
     }
@@ -1137,7 +1362,7 @@ impl Refect {
     pub fn set_settings_tab(&mut self, tab: SettingsTab, tx: &mut Tx) {
         if self.settings_tab != tab {
             self.settings_tab = tab;
-            tx.instant();
+            tx.animated();
         }
     }
 
@@ -1469,6 +1694,10 @@ fn publish_status(s: &mut Refect) {
 /// its latest snapshot so a stalled `pactl` can never hold up a frame.
 fn poll(s: &mut Refect, t: f64, tx: &mut Tx) -> bool {
     let mut changed = view::step_resize(s, t, tx) | view::step_sidebar(s, t, tx) | ctl::serve(s, tx);
+    if s.persist && s.view == Workspace::Catalog && !s.online_catalog_loaded {
+        s.start_online_catalog();
+    }
+    changed |= poll_online_catalog(s, tx);
     // A drawer or overflow menu belongs to the narrow layout only. Close it when the
     // window grows so it does not reappear later as a stale open panel.
     if s.sidebar_open && crate::view::is_wide_measured() {

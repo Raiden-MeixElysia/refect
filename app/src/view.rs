@@ -6,7 +6,7 @@ use crate::prefs::{Accent, CornerStyle, Omarchy, PresetFilter, PresetSort, TextS
 use crate::presets::{Entry, Group, BANDS};
 use crate::{
     db_to_norm, freq_to_norm, norm_to_db, norm_to_freq, norm_to_q, q_to_norm, round1, round_freq,
-    Refect, SettingsTab, Workspace, FREQ_RANGE, GAIN_RANGE, PREAMP_RANGE, Q_RANGE, STATE_ERROR,
+    OnlineCatalogEntry, Refect, SettingsTab, Workspace, FREQ_RANGE, GAIN_RANGE, PREAMP_RANGE, Q_RANGE, STATE_ERROR,
     STATE_RUNNING, STATE_STARTING,
 };
 use refect_dsp::{response, Band, BandKind, Preset};
@@ -28,6 +28,8 @@ thread_local! {
     static REDUCED_MOTION: Cell<bool> = const { Cell::new(false) };
     /// Window width from the most recent layout pass, used for responsive breakpoints.
     static WINDOW_W: Cell<f32> = const { Cell::new(1120.0) };
+    /// Tiled windows often lose vertical space as well as width; use a denser workspace there.
+    static MINI_WINDOW: Cell<bool> = const { Cell::new(false) };
     /// True once the window has completed at least one layout pass.
     static WINDOW_MEASURED: Cell<bool> = const { Cell::new(false) };
     /// Responsive chrome/spacing scale factor derived from the window width and user zoom.
@@ -71,6 +73,9 @@ fn text(content: impl Into<String>) -> El {
 const SIDEBAR_COLLAPSE_W: f32 = 1100.0;
 /// Below this width secondary title-bar actions move into an overflow menu.
 const TITLE_OVERFLOW_W: f32 = 1040.0;
+/// Compact workstation layout for common half-screen/tiled window sizes.
+const MINI_WINDOW_W: f32 = 1100.0;
+const MINI_WINDOW_H: f32 = 640.0;
 
 pub(crate) fn is_narrow_window() -> bool {
     WINDOW_W.with(|c| c.get()) < SIDEBAR_COLLAPSE_W
@@ -88,6 +93,10 @@ pub(crate) fn title_overflow() -> bool {
 
 pub(crate) fn title_fits_measured() -> bool {
     WINDOW_MEASURED.with(|c| c.get()) && !title_overflow()
+}
+
+fn is_mini_window() -> bool {
+    MINI_WINDOW.with(|c| c.get())
 }
 
 /// Advance the smoothed window width toward the last measured viewport width. Called from
@@ -113,7 +122,9 @@ pub(crate) fn step_resize(s: &Refect, t: f64, tx: &mut Tx) -> bool {
         if x.abs() > 0.02 || r.vel.abs() > 0.05 {
             if dt > 0.0 {
                 // Exact critically damped spring step, stable for variable frame times.
-                let omega = 16.0f32;
+                // A resize is continuously driven by the compositor. Settle quickly so
+                // the workspace follows tiling and drag-resize without a rubbery tail.
+                let omega = 30.0f32;
                 let e = (-omega * dt).exp();
                 let temp = (r.vel + omega * x) * dt;
                 let next_x = (x + temp) * e;
@@ -141,10 +152,13 @@ pub(crate) fn step_resize(s: &Refect, t: f64, tx: &mut Tx) -> bool {
 
 /// Root layout hook: the window rect changing (including the final configure of a drag) wakes
 /// poll so the spring always settles, even when no other frame request is pending.
-pub(crate) fn note_window_layout(s: &mut Refect, [_x, _y, w, _h]: [f32; 4], tx: &mut Tx) {
+pub(crate) fn note_window_layout(s: &mut Refect, [_x, _y, w, h]: [f32; 4], tx: &mut Tx) {
     if w <= 1.0 {
         return;
     }
+    // Use the actual root layout rect as the source of truth. On scaled displays
+    // Rune's cached layout_size can lag a compositor tile/configure by one frame.
+    MINI_WINDOW.with(|c| c.set(w <= MINI_WINDOW_W || h <= MINI_WINDOW_H));
     let mut sb = s.sidebar.get();
     if !sb.measured {
         let open = if w < SIDEBAR_COLLAPSE_W { s.sidebar_open } else { s.sidebar_pinned };
@@ -650,7 +664,8 @@ pub fn view(s: &Refect, cx: &mut Cx<Refect>) -> El {
     SYSTEM_DARK.with(|c| c.set(cx.system_dark()));
     let reduced = cx.system_reduced_motion();
     REDUCED_MOTION.with(|c| c.set(reduced));
-    if let Some(raw) = cx.layout_size("window").map(|sz| sz[0]).filter(|w| *w > 1.0) {
+    if let Some([raw, height]) = cx.layout_size("window").filter(|sz| sz[0] > 1.0) {
+        MINI_WINDOW.with(|c| c.set(raw <= MINI_WINDOW_W || height <= MINI_WINDOW_H));
         let mut r = s.resize.get();
         let mut dirty = false;
         if !r.measured {
@@ -680,7 +695,8 @@ pub fn view(s: &Refect, cx: &mut Cx<Refect>) -> El {
     let smoothed = if reduced { r.target } else { r.shown };
     let zoom = s.user_scale.clamp(0.75, 1.50);
     USER_SCALE.with(|c| c.set(zoom));
-    UI_SCALE.with(|c| c.set(window_scale(smoothed) * zoom));
+    let mini_scale = if is_mini_window() { 0.91 } else { 1.0 };
+    UI_SCALE.with(|c| c.set(window_scale(smoothed) * zoom * mini_scale));
     let p = paint(s, cx);
     // The dock and preset sidebar sit on the plain page colour.
     let mut window = row()
@@ -1528,23 +1544,39 @@ fn short_device(name: &str) -> String {
 
 fn main_pane(s: &Refect, cx: &mut Cx<Refect>, p: Paint) -> El {
     let t = p.c;
+    let glow = if p.dark { 0.14 } else { 0.085 };
     let mut pane = col()
         .key("main")
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
         .h_full()
-        .padding(sc(16.0))
-        .gap(sc(10.0))
+        .fill(page_bg(p.dark, &p.c))
+        .radial_gradient(
+            [0.80, 0.0],
+            [sc(820.0), sc(520.0)],
+            [
+                (0.0, t.accent.alpha(glow)),
+                (0.55, t.accent.alpha(glow * 0.34)),
+                (1.0, Color::TRANSPARENT),
+            ],
+        )
+        .padding(sc(if is_mini_window() { 10.0 } else { 16.0 }))
+        .gap(sc(if is_mini_window() { 7.0 } else { 10.0 }))
         .motion(rune::Spring::NONE)
         .width_leads();
     if s.view == Workspace::Create {
+        if !s.create_advanced {
+            return pane
+                .child(create_bar(s, p).motion(motion::INSTANT))
+                .child(mini_workspace(s, p));
+        }
         return pane
             .child(create_bar(s, p).motion(motion::INSTANT))
             .child(
                 create_workspace(s, cx, p)
-                    .motion(motion::GLIDE)
-                    .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity())),
+                    .motion(motion::SNAP)
+                    .transition(Transition::opacity().springs(motion::pair::SNAP)),
             );
     }
     pane = pane.child(title_row(s, p));
@@ -1566,13 +1598,13 @@ fn main_pane(s: &Refect, cx: &mut Cx<Refect>, p: Paint) -> El {
         pane = pane.child(output_menu(s, p));
     }
     let body = match s.view {
+        Workspace::Bands if is_mini_window() => mini_bands_workspace(s, p),
         Workspace::Bands => bands_view(s, cx, p),
         Workspace::Catalog => catalog_view(s, cx, p),
         _ => eq_workspace(s, cx, p),
     };
     pane.child(
-        body.motion(motion::GLIDE)
-            .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity())),
+        body.motion(motion::SNAP).transition(Transition::opacity().springs(motion::pair::SNAP)),
     )
 }
 
@@ -1599,13 +1631,35 @@ fn create_bar(s: &Refect, p: Paint) -> El {
                         .color(t.text),
                 )
                 .child(
-                    text("Shape the sound below, then save it to My presets.")
+                    text("Choose a starting point, name it, and save.")
                         .key("create-sub")
                         .font(ts(11.5, 450.0))
                         .color(t.faint)
                         .grow(1.0)
                         .min_w(0.0)
                         .truncate(),
+                )
+                .child(
+                    el()
+                        .key("create-advanced-toggle")
+                        .role("button")
+                        .label(if s.create_advanced { "Hide advanced preset controls" } else { "Show advanced preset controls" })
+                        .focusable(true)
+                        .h(26.0)
+                        .px(9.0)
+                        .radius(rr(8.0))
+                        .center()
+                        .fill(if s.create_advanced { p.accent_soft } else { Color::TRANSPARENT })
+                        .hover(t.hover)
+                        .press(t.press)
+                        .motion(motion::SNAPPY)
+                        .on_press_tx(|s: &mut Refect, tx| s.toggle_create_advanced(tx))
+                        .child(
+                            text(if s.create_advanced { "Simple" } else { "Advanced" })
+                                .font(ts(10.5, 550.0))
+                                .color(if s.create_advanced { t.accent } else { t.muted })
+                                .a11y_hidden(),
+                        ),
                 ),
         )
         .child(
@@ -2210,6 +2264,9 @@ fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
         .iter()
         .filter(|e| e.group == Group::AutoEq && s.installed.contains(&e.preset.name))
         .count();
+    let online_matches: Vec<&OnlineCatalogEntry> = s.online_catalog.iter()
+        .filter(|entry| q.is_empty() || entry.search.contains(&q))
+        .collect();
     let mut list = col()
         .key("catalog-list")
         .w_full()
@@ -2239,8 +2296,8 @@ fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
         let mut item = row()
             .key(format!("catalog-row-{i}"))
             .w_full()
-            .h(48.0)
-            .px(12.0)
+            .h(if is_mini_window() { 36.0 } else { 48.0 })
+            .px(if is_mini_window() { 9.0 } else { 12.0 })
             .gap(10.0)
             .radius(rr(10.0))
             .fill(t.panel)
@@ -2274,7 +2331,87 @@ fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
             .child(action);
         list = list.child(item);
     }
-    if shown == 0 {
+    let online_cap = if q.is_empty() { 40 } else { 100 };
+    list = list.child(
+        row()
+            .key("online-catalog-head")
+            .w_full()
+            .h(30.0)
+            .gap(8.0)
+            .center_y()
+            .child(text("Community headphone library").font(ts(12.0, 600.0)).color(t.text))
+            .child(el().grow(1.0))
+            .child(text(if s.online_catalog_loading {
+                "Loading…".to_string()
+            } else if s.online_catalog_loaded && s.online_catalog_error.is_none() {
+                format!("{} profiles", s.online_catalog.len())
+            } else {
+                "Connect to load".to_string()
+            }).font(ts(10.5, 500.0)).color(t.faint))
+            .child(if s.online_catalog_error.is_some() {
+                ghost_button("online-catalog-retry", "Retry", p, |s, _tx| s.refresh_online_catalog())
+            } else {
+                el().size(1.0, 1.0).a11y_hidden()
+            }),
+    );
+    for (i, entry) in online_matches.iter().take(online_cap).enumerate() {
+        let entry = (*entry).clone();
+        let saved_name = s.entries.iter().find(|saved| {
+            saved.group == Group::Saved && saved.preset.name.eq_ignore_ascii_case(&entry.name)
+        }).map(|saved| saved.preset.name.clone());
+        let is_downloading = s.online_download_name.as_deref().is_some_and(|name| name == entry.name);
+        let action = if let Some(name) = saved_name {
+            ghost_button(format!("online-remove-{i}"), "Remove", p, move |s, tx| {
+                s.remove_online_preset(&name, tx)
+            })
+        } else if is_downloading {
+            ghost_button(format!("online-download-{i}"), "Downloading…", p, |_, _| {})
+        } else {
+            let download = entry.clone();
+            setting_button(format!("online-download-{i}"), "Install", p, move |s, _tx| {
+                s.download_online_preset(download.clone())
+            })
+        };
+        list = list.child(
+            row()
+                .key(format!("online-row-{}-{i}", entry.id))
+                .w_full()
+                .h(if is_mini_window() { 38.0 } else { 48.0 })
+                .px(if is_mini_window() { 8.0 } else { 10.0 })
+                .gap(8.0)
+                .radius(rr(9.0))
+                .fill(t.panel)
+                .border(p.hair, t.border_soft)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(text(entry.name).font(ts(11.5, 520.0)).color(t.text).truncate())
+                        .child(text(format!("{} · {}", entry.creator, entry.details))
+                            .font(ts(9.5, 450.0)).color(t.faint).truncate()),
+                )
+                .child(action),
+        );
+    }
+    if s.online_catalog.is_empty() && s.online_catalog_error.is_none() && !s.online_catalog_loading {
+        list = list.child(text("The online catalog loads when this page opens.")
+            .font(ts(10.5, 450.0)).color(t.faint).w_full().py(4.0));
+    }
+    if s.online_catalog_loading {
+        list = list.child(text("Loading the downloadable catalog from GitHub…")
+            .font(ts(10.5, 450.0)).color(t.faint).w_full().py(4.0));
+    }
+    if let Some(error) = &s.online_catalog_error {
+        list = list.child(text(format!("Online catalog: {error}"))
+            .font(ts(10.5, 450.0)).color(t.warn).w_full().wrap());
+    }
+    if online_matches.len() > online_cap {
+        list = list.child(text(format!("Showing {online_cap} of {} matches. Refine your search to see another group.", online_matches.len()))
+            .font(ts(10.5, 450.0)).color(t.faint).w_full().py(4.0));
+    }
+    if shown == 0 && online_matches.is_empty() && !s.online_catalog_loading {
         list = list.child(
             col()
                 .key("catalog-empty")
@@ -2282,7 +2419,7 @@ fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
                 .py(28.0)
                 .px(10.0)
                 .gap(5.0)
-                .child(text("No bundled presets match").font(type_body()).color(t.text).w_full().align(Align::Center))
+                .child(text("No presets match").font(type_body()).color(t.text).w_full().align(Align::Center))
                 .child(
                     text(format!("Nothing matches '{}' in the AutoEQ catalog.", s.catalog_query.text.trim()))
                         .font(type_label())
@@ -2313,7 +2450,7 @@ fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .color(t.text)
-                .placeholder("Search AutoEQ presets…", t.faint)
+                .placeholder("Search 12,000+ community presets…", t.faint)
                 .on_edit(|s: &mut Refect| &mut s.catalog_query),
         );
     col()
@@ -2321,8 +2458,8 @@ fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(14.0)
-        .motion(motion::GLIDE)
+        .gap(if is_mini_window() { 7.0 } else { 14.0 })
+        .motion(motion::SNAP)
         .child(
             row()
                 .key("catalog-head")
@@ -2341,13 +2478,15 @@ fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
                                 .font(ts(18.0, 600.0).tracking(-0.15))
                                 .color(t.text),
                         )
-                        .child(
+                        .child(if is_mini_window() {
+                            text("MINI · PRESET LIBRARY").key("catalog-sub-mini").font(ts(9.5, 600.0).tracking(0.5)).color(t.faint)
+                        } else {
                             text("Install AutoEQ corrections to show them in Refect and the Omarchy plugin. Removed presets stay in the catalog.")
                                 .key("catalog-sub")
                                 .font(ts(12.0, 450.0))
                                 .color(t.muted)
-                                .wrap(),
-                        ),
+                                .wrap()
+                        }),
                 )
                 .child(
                     row()
@@ -2372,16 +2511,190 @@ fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
 }
 
 fn eq_workspace(s: &Refect, cx: &mut Cx<Refect>, p: Paint) -> El {
+    if is_mini_window() {
+        return mini_workspace(s, p);
+    }
     col()
         .key("eq-workspace")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(sc(10.0))
+        .gap(sc(if is_mini_window() { 7.0 } else { 10.0 }))
         .motion(motion::INSTANT)
         .child(curve_card(s, cx, p))
         .child(faders_card(s, p))
         .child(apps_card(s, p))
+}
+
+/// A real compact window mode for tiled layouts: show the active preset and a few
+/// useful values, with quick band selection, instead of shrinking the full editor.
+fn mini_workspace(s: &Refect, p: Paint) -> El {
+    let t = p.c;
+    let band = s.preset.bands.get(s.selected);
+    let mut selectors = row().key("mini-band-selectors").w_full().gap(4.0).center_y();
+    for i in 0..s.preset.bands.len() {
+        let selected = i == s.selected;
+        selectors = selectors.child(
+            el()
+                .key(format!("mini-band-{i}"))
+                .role("button")
+                .label(format!("Select band {}", i + 1))
+                .focusable(true)
+                .size(26.0, 24.0)
+                .radius(rr(7.0))
+                .center()
+                .fill(if selected { p.accent_soft } else { Color::TRANSPARENT })
+                .hover(t.hover)
+                .press(t.press)
+                .motion(motion::SNAPPY)
+                .on_press_tx(move |s: &mut Refect, tx: &mut Tx| s.open_band(i, tx))
+                .child(
+                    text(format!("{}", i + 1))
+                        .font(ts(10.5, if selected { 650.0 } else { 500.0 }).mono())
+                        .color(if selected { t.accent } else { t.faint })
+                        .a11y_hidden(),
+                ),
+        );
+    }
+
+    let info_cell = |key: &str, label: &str, value: String| {
+        col()
+            .key(key.to_string())
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(3.0)
+            .child(text(label).font(ts(10.0, 500.0)).color(t.faint))
+            .child(text(value).font(ts(13.0, 600.0).mono()).color(t.text).truncate())
+    };
+
+    col()
+        .key("mini-workspace")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(8.0)
+        .motion(motion::INSTANT)
+        .child(
+            col()
+                .key("mini-summary-card")
+                .w_full()
+                .gap(8.0)
+                .padding(12.0)
+                .fill(t.panel)
+                .radius(rr(12.0))
+                .border(p.hair, t.border)
+                .child(
+                    row()
+                        .key("mini-summary-head")
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(text("MINI · CURRENT PRESET").font(ts(9.5, 650.0).tracking(0.6)).color(t.faint))
+                        .child(el().key("mini-head-space").grow(1.0))
+                        .child(text(if s.bypass { "Bypassed" } else { "Equalizer on" })
+                            .font(ts(10.5, 550.0)).color(if s.bypass { t.muted } else { t.accent }))
+                )
+                .child(
+                    text(s.preset.name.clone())
+                        .key("mini-preset-name")
+                        .font(ts(18.0, 620.0).tracking(-0.2))
+                        .color(t.text)
+                        .truncate(),
+                )
+                .child(
+                    row()
+                        .key("mini-summary-values")
+                        .w_full()
+                        .gap(14.0)
+                        .child(info_cell("mini-preamp", "PREAMP", fmt_db(s.preset.preamp)))
+                        .child(info_cell("mini-frequency", "FREQUENCY", band.map(|b| fmt_freq(b.freq)).unwrap_or_else(|| "—".into())))
+                        .child(info_cell("mini-gain", "GAIN", band.map(|b| fmt_db(b.gain)).unwrap_or_else(|| "—".into())))
+                        .child(info_cell("mini-q", "Q", band.map(|b| format!("{:.2}", b.q)).unwrap_or_else(|| "—".into())))
+                ),
+        )
+        .child(
+            row()
+                .key("mini-band-card")
+                .w_full()
+                .gap(10.0)
+                .padding(8.0)
+                .fill(t.panel)
+                .radius(rr(11.0))
+                .border(p.hair, t.border)
+                .center_y()
+                .child(text("BAND").font(ts(9.5, 650.0).tracking(0.5)).color(t.faint))
+                .child(selectors),
+        )
+        .child(
+            row()
+                .key("mini-output-card")
+                .w_full()
+                .gap(8.0)
+                .padding(10.0)
+                .fill(t.panel)
+                .radius(rr(11.0))
+                .border(p.hair, t.border)
+                .center_y()
+                .child(ico(&ic::OUTLINE_AUDIO, 14.0).color(t.accent).a11y_hidden())
+                .child(text(output_label_of(s, &s.output)).font(ts(11.5, 550.0)).color(t.text).truncate().grow(1.0).min_w(0.0))
+                .child(text(match s.apps.len() { 0 => "No apps".into(), 1 => "1 app playing".into(), n => format!("{n} apps playing") })
+                    .font(ts(10.5, 500.0)).color(t.muted)),
+        )
+}
+
+fn mini_bands_workspace(s: &Refect, p: Paint) -> El {
+    let t = p.c;
+    let mut rows = col()
+        .key("mini-bands-list")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(12.0)
+        .gap(3.0);
+    for (i, band) in s.preset.bands.iter().enumerate() {
+        let selected = i == s.selected;
+        rows = rows.child(
+            row()
+                .key(format!("mini-band-row-{i}"))
+                .role("button")
+                .label(format!("Band {}, {}, {}, {}", i + 1, kind_label(band.kind), fmt_freq(band.freq), fmt_db(band.gain)))
+                .focusable(true)
+                .w_full()
+                .h(32.0)
+                .px(10.0)
+                .gap(8.0)
+                .center_y()
+                .radius(rr(8.0))
+                .fill(if selected { p.accent_soft } else { t.panel })
+                .hover(t.hover)
+                .press(t.press)
+                .motion(motion::SNAPPY)
+                .on_press_tx(move |s: &mut Refect, tx: &mut Tx| s.open_band(i, tx))
+                .child(text(format!("{:02}", i + 1)).font(ts(10.5, 600.0).mono()).color(if selected { t.accent } else { t.faint }).w(26.0))
+                .child(text(kind_label(band.kind)).font(ts(11.0, 500.0)).color(t.muted).w(78.0).truncate())
+                .child(text(fmt_freq(band.freq)).font(ts(11.0, 500.0).mono()).color(t.text).grow(1.0).min_w(0.0))
+                .child(text(fmt_db(band.gain)).font(ts(11.0, 550.0).mono()).color(if selected { t.accent } else { t.text }).w(48.0).align(Align::End))
+                .child(text(format!("Q {:.2}", band.q)).font(ts(10.0, 450.0).mono()).color(t.faint).w(48.0).align(Align::End)),
+        );
+    }
+    col()
+        .key("mini-bands-workspace")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(7.0)
+        .child(
+            row()
+                .key("mini-bands-head")
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(text("MINI · BAND OVERVIEW").font(ts(9.5, 650.0).tracking(0.6)).color(t.faint))
+                .child(el().key("mini-bands-spring").grow(1.0))
+                .child(text(format!("{} filters", s.preset.bands.len())).font(ts(10.5, 500.0)).color(t.muted)),
+        )
+        .child(rows)
 }
 
 // --- Response curve ----------------------------------------------------------------------------
@@ -2522,8 +2835,8 @@ fn curve_card(s: &Refect, cx: &mut Cx<Refect>, p: Paint) -> El {
         .fill(t.panel)
         .radius(rr(14.0))
         .border(p.hair, t.border)
-        .padding(12.0)
-        .gap(6.0)
+        .padding(if is_mini_window() { 8.0 } else { 12.0 })
+        .gap(if is_mini_window() { 4.0 } else { 6.0 })
         .child(header)
         .child(
             row()
@@ -2544,7 +2857,7 @@ fn curve_card(s: &Refect, cx: &mut Cx<Refect>, p: Paint) -> El {
                 .child(x_axis),
         )
     ;
-    if s.show_spectrum {
+    if s.show_spectrum && !is_mini_window() {
         card = card
             .child(el().key("viz-hair").w_full().h(p.hair).fill(t.border_soft).a11y_hidden())
             .child(spectrum_strip(s, cx, p));
@@ -2821,7 +3134,7 @@ fn faders_card(s: &Refect, p: Paint) -> El {
     let mut faders = row()
         .key("faders")
         .w_full()
-        .h(FADERS_CARD_H)
+        .h(if is_mini_window() { 156.0 } else { FADERS_CARD_H })
         .fill(t.panel)
         .radius(rr(14.0))
         .border(p.hair, t.border)
@@ -3158,7 +3471,7 @@ fn apps_card(s: &Refect, p: Paint) -> El {
         .child(el().key("apps-spring").grow(1.0));
 
     let body = if s.apps.is_empty() {
-        col()
+        let mut empty = col()
             .key("apps-empty")
             .w_full()
             .grow(1.0)
@@ -3171,13 +3484,16 @@ fn apps_card(s: &Refect, p: Paint) -> El {
                     .key("apps-empty-title")
                     .font(ts(12.0, 500.0))
                     .color(t.muted),
-            )
-            .child(
+            );
+        if !is_mini_window() {
+            empty = empty.child(
                 text("Start audio in any app and it routes through Refect.")
                     .key("apps-empty-hint")
                     .font(ts(11.0, 450.0))
                     .color(t.faint),
-            )
+            );
+        }
+        empty
     } else {
         let mut list = col()
             .key("apps-list")
@@ -3251,12 +3567,12 @@ fn apps_card(s: &Refect, p: Paint) -> El {
     col()
         .key("apps-card")
         .w_full()
-        .h(APPS_H)
+        .h(if is_mini_window() { 58.0 } else { APPS_H })
         .fill(t.panel)
         .radius(rr(14.0))
         .border(p.hair, t.border)
-        .padding(10.0)
-        .gap(6.0)
+        .padding(if is_mini_window() { 7.0 } else { 10.0 })
+        .gap(if is_mini_window() { 3.0 } else { 6.0 })
         .child(header)
         .child(body)
 }
@@ -3824,8 +4140,8 @@ fn settings_pane(s: &Refect, p: Paint) -> El {
         .h_full()
         .fill(page_bg(p.dark, &p.c).alpha(0.74))
         .items_center()
-        .motion(motion::GLIDE)
-        .transition(Transition::offset(10.0, 0.0).combined(Transition::opacity()))
+        .motion(motion::SNAP)
+        .transition(Transition::opacity().springs(motion::pair::SNAP))
         .child(
             col()
                 .key("settings-inner")
@@ -3917,10 +4233,12 @@ fn settings_body(s: &Refect, p: Paint) -> El {
                 .pt(16.0)
                 .child(
                     text(settings_tab_label(s.settings_tab))
-                        .key("settings-section")
+                        .key(format!("settings-section-{}", settings_tab_key(s.settings_tab)))
                         .font(ts(13.5, 600.0))
                         .color(t.text)
-                        .px(4.0),
+                        .px(4.0)
+                        .motion(motion::SNAP)
+                        .transition(Transition::opacity().springs(motion::pair::SNAP)),
                 )
                 .child(settings_rows_panel(s, p)),
         )
@@ -4010,7 +4328,14 @@ fn settings_rows_panel(s: &Refect, p: Paint) -> El {
         SettingsTab::Presets => preset_rows(s, p),
         SettingsTab::About => about_rows(p),
     };
-    let mut list = col().key("settings-card").w_full().fill(t.panel).radius(rr(14.0)).border(p.hair, t.border);
+    let mut list = col()
+        .key(format!("settings-card-{}", settings_tab_key(s.settings_tab)))
+        .w_full()
+        .fill(t.panel)
+        .radius(rr(14.0))
+        .border(p.hair, t.border)
+        .motion(motion::SNAP)
+        .transition(Transition::opacity().springs(motion::pair::SNAP));
     for (i, r) in rows.into_iter().enumerate() {
         if i > 0 {
             list = list.child(

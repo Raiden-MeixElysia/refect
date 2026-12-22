@@ -50,10 +50,12 @@ omarchy agent look plugin plugins/othmane.refect --out plugin-preview.png
   `~/.config/refect/settings.json` and
   `~/.local/state/omarchy/current/theme/colors.toml` and refreshes status when they
   change.
-- **Compact look**: the popup uses a plain header surface, thin icon
+- **Compact look**: the popup uses a soft theme-accent glow behind its header, thin icon
   buttons, borderless icon pills with soft shadow rather than outlines, and the app's
   rounded corners and font choices. Text is crisp without a shadow. A compact layout keeps
   the popup short; lists scroll when needed.
+- **Motion**: panel reveal, preset and output selection, and expanding controls use short
+  fades and eased state changes. They stop when reduced motion is enabled.
 
 ## Controls
 

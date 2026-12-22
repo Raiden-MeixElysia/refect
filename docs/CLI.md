@@ -6,6 +6,8 @@ offline for preset files. Add `--json` anywhere for machine-readable output:
 
 Run `refect-cli --help` for the built-in summary.
 
+This CLI reference is also available in the [Refect documentation website](index.html). For preset schemas and examples, see [JSON and preset files](JSON.html) and the [preset guide](PRESETS.html).
+
 ## Transport
 
 - Socket: `$XDG_RUNTIME_DIR/refect.sock`; if `XDG_RUNTIME_DIR` is unset,

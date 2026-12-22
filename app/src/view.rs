@@ -12,10 +12,11 @@ use crate::{
 use refect_dsp::{response, Band, BandKind, Preset};
 use rune::tok::{motion, Family};
 use rune::{
-    canvas, col, el, oklch, row, text, text_input, Align, Color, Cx, Drag, El, LineCap, Phase,
-    ScrollSpec, Shadow, Shape, TextStyle, Transition, Tx,
+    canvas, col, el, oklch, row, text as rune_text, text_input, Align, Color, Cx, Drag, El, LineCap,
+    Phase, ScrollSpec, Shadow, Shape, TextStyle, Transition, Tx,
 };
 use std::cell::{Cell, RefCell};
+use std::time::Duration;
 
 thread_local! {
     /// Interface font, text scale and corner softness for the frame being laid out.
@@ -33,6 +34,8 @@ thread_local! {
     static UI_SCALE: Cell<f32> = const { Cell::new(1.0) };
     /// User zoom factor adjusted with Ctrl+Shift++ / Ctrl+Shift+- / Ctrl+Shift+0.
     static USER_SCALE: Cell<f32> = const { Cell::new(1.0) };
+    /// Drop-shadow colour for the current frame's text; transparent disables it.
+    static TEXT_SHADOW: Cell<Color> = const { Cell::new(Color::TRANSPARENT) };
 }
 
 /// Smoothly maps window width to a UI spacing scale factor with a gentle continuous
@@ -61,6 +64,17 @@ fn ico(glyph: &'static rune::Icon, size: f32) -> El {
     rune::icon(glyph, (size * k).round())
 }
 
+/// All interface text goes through here so the selected frame can give it a soft blurred
+/// shadow for legibility over the cube backdrop and translucent panels. The shadow is a broad,
+/// low-alpha copy offset by a pixel; turn it off with the Text shadow setting.
+fn text(content: impl Into<String>) -> El {
+    let shadow = TEXT_SHADOW.with(|c| c.get());
+    if shadow.a <= 0.0 {
+        return rune_text(content);
+    }
+    rune_text(content).shadow(0.0, 8.0, shadow)
+}
+
 /// Below this width the preset sidebar auto-collapses and opens as a drawer on demand.
 const SIDEBAR_COLLAPSE_W: f32 = 1100.0;
 /// Below this width secondary title-bar actions move into an overflow menu.
@@ -82,6 +96,160 @@ pub(crate) fn title_overflow() -> bool {
 
 pub(crate) fn title_fits_measured() -> bool {
     WINDOW_MEASURED.with(|c| c.get()) && !title_overflow()
+}
+
+/// Advance the smoothed window width toward the last measured viewport width. Called from
+/// poll before each view so responsive scale and breakpoint changes glide instead of jumping;
+/// schedules short wakeups only while the spring is moving.
+pub(crate) fn step_resize(s: &Refect, t: f64, tx: &mut Tx) -> bool {
+    let mut r = s.resize.get();
+    if !r.measured {
+        return false;
+    }
+    let dt = (t - r.last_t).clamp(0.0, 0.1) as f32;
+    r.last_t = t;
+    let reduced = REDUCED_MOTION.with(|c| c.get());
+    let mut changed = false;
+    if reduced {
+        if (r.shown - r.target).abs() > 0.001 || r.vel != 0.0 {
+            r.shown = r.target;
+            r.vel = 0.0;
+            changed = true;
+        }
+    } else {
+        let x = r.shown - r.target;
+        if x.abs() > 0.02 || r.vel.abs() > 0.05 {
+            if dt > 0.0 {
+                // Exact critically damped spring step, stable for variable frame times.
+                let omega = 16.0f32;
+                let e = (-omega * dt).exp();
+                let temp = (r.vel + omega * x) * dt;
+                let next_x = (x + temp) * e;
+                let next_v = (r.vel - omega * temp) * e;
+                r.shown = r.target + next_x;
+                r.vel = next_v;
+                if next_x.abs() < 0.015 && next_v.abs() < 0.06 {
+                    r.shown = r.target;
+                    r.vel = 0.0;
+                }
+                changed = true;
+            }
+            if (r.shown - r.target).abs() > 0.005 || r.vel != 0.0 {
+                tx.wake_after(Duration::from_millis(8));
+            }
+        } else if x != 0.0 || r.vel != 0.0 {
+            r.shown = r.target;
+            r.vel = 0.0;
+            changed = true;
+        }
+    }
+    s.resize.set(r);
+    changed
+}
+
+/// Root layout hook: the window rect changing (including the final configure of a drag) wakes
+/// poll so the spring always settles, even when no other frame request is pending.
+pub(crate) fn note_window_layout(s: &mut Refect, [_x, _y, w, _h]: [f32; 4], tx: &mut Tx) {
+    if w <= 1.0 {
+        return;
+    }
+    let mut sb = s.sidebar.get();
+    if !sb.measured {
+        let open = if w < SIDEBAR_COLLAPSE_W { s.sidebar_open } else { s.sidebar_pinned };
+        let target = if open { SIDEBAR_W } else { 0.0 };
+        sb.measured = true;
+        sb.target = target;
+        sb.shown = target;
+        sb.vel = 0.0;
+        sb.last_t = 0.0;
+        s.sidebar.set(sb);
+        // Mount the sidebar whole on its first frame so it never fades in over the workspace.
+        tx.instant();
+    }
+    let reduced = REDUCED_MOTION.with(|c| c.get());
+    let mut r = s.resize.get();
+    if !r.measured {
+        r.measured = true;
+        r.target = w;
+        r.shown = w;
+        r.vel = 0.0;
+        s.resize.set(r);
+        return;
+    }
+    if (r.target - w).abs() > 0.25 {
+        r.target = w;
+        if reduced {
+            r.shown = w;
+            r.vel = 0.0;
+        }
+        s.resize.set(r);
+    }
+    if !reduced && ((r.shown - r.target).abs() > 0.01 || r.vel != 0.0) {
+        tx.wake_after(Duration::from_millis(8));
+    }
+}
+
+/// The sidebar's full width when it should be visible for the current window width and
+/// open/pinned state, or zero when it is collapsed.
+pub(crate) fn sidebar_target(s: &Refect) -> f32 {
+    let open = if is_narrow_window() { s.sidebar_open } else { s.sidebar_pinned };
+    if open { SIDEBAR_W } else { 0.0 }
+}
+
+/// Advance the sidebar width toward its target. The shell clips the pane while it is
+/// collapsing, so the main workspace can grow into that space smoothly.
+pub(crate) fn step_sidebar(s: &Refect, t: f64, tx: &mut Tx) -> bool {
+    let mut r = s.sidebar.get();
+    if !r.measured {
+        let target = sidebar_target(s);
+        r.measured = true;
+        r.target = target;
+        r.shown = target;
+        r.vel = 0.0;
+        s.sidebar.set(r);
+        return false;
+    }
+    let target = sidebar_target(s);
+    let dt = (t - r.last_t).clamp(0.0, 0.1) as f32;
+    r.last_t = t;
+    let reduced = REDUCED_MOTION.with(|c| c.get()) || !s.sidebar_animation;
+    let mut changed = false;
+    if reduced {
+        if (r.shown - target).abs() > 0.01 || r.vel != 0.0 {
+            r.shown = target;
+            r.vel = 0.0;
+            changed = true;
+        }
+    } else {
+        let x = r.shown - target;
+        if x.abs() > 0.05 || r.vel.abs() > 0.1 {
+            if dt > 0.0 {
+                // Same critically damped spring as the window width; a little faster so a
+                // drawer open/close feels immediate.
+                let omega = 16.0f32;
+                let e = (-omega * dt).exp();
+                let temp = (r.vel + omega * x) * dt;
+                let next_x = (x + temp) * e;
+                let next_v = (r.vel - omega * temp) * e;
+                r.shown = target + next_x;
+                r.vel = next_v;
+                if next_x.abs() < 0.05 && next_v.abs() < 0.08 {
+                    r.shown = target;
+                    r.vel = 0.0;
+                }
+                changed = true;
+            }
+            if (r.shown - target).abs() > 0.05 || r.vel != 0.0 {
+                tx.wake_after(Duration::from_millis(8));
+            }
+        } else if x != 0.0 || r.vel != 0.0 {
+            r.shown = target;
+            r.vel = 0.0;
+            changed = true;
+        }
+    }
+    s.sidebar.set(r);
+    changed
 }
 
 fn set_look(font: UiFont, size: TextSize, corner: CornerStyle) {
@@ -409,7 +577,7 @@ fn paint(s: &Refect, cx: &Cx<Refect>) -> Paint {
 }
 
 /// The darker page behind cards: dark themes get a touch of black so panels and the
-/// dithered header read as layers instead of one flat sheet.
+/// mosaic header read as layers instead of one flat sheet.
 fn page_bg(dark: bool, c: &Palette) -> Color {
     if dark {
         c.bg.mix(Color::BLACK, 0.25)
@@ -418,21 +586,23 @@ fn page_bg(dark: bool, c: &Palette) -> Color {
     }
 }
 
-/// Shadowy, theme-tinted dot colour for the ordered-dither header backdrop.
+/// Deep accent-tinted cube ink for the pixel mosaic: subtle colour, close enough to the
+/// page that foreground text and icons stay dominant.
 fn dither_tone(dark: bool, page: Color, accent: Color) -> Color {
     if dark {
-        page.mix(accent, 0.06).mix(Color::BLACK, 0.32)
+        page.mix(accent, 0.13).mix(Color::BLACK, 0.08)
     } else {
-        page.mix(accent, 0.07).mix(Color::BLACK, 0.10)
+        page.mix(accent, 0.10).mix(Color::BLACK, 0.015)
     }
 }
 
-/// Lighter accent wash layered under and beside the shadowy dither dots.
+/// Lighter accent tint for cube highlights, carrying the colour across the backdrop
+/// without competing with labels.
 fn dither_wash(dark: bool, page: Color, accent: Color) -> Color {
     if dark {
-        page.mix(accent, 0.16).mix(Color::WHITE, 0.035)
+        page.mix(accent, 0.20).mix(Color::WHITE, 0.015)
     } else {
-        page.mix(accent, 0.10).mix(Color::WHITE, 0.35)
+        page.mix(accent, 0.06).mix(Color::WHITE, 0.18)
     }
 }
 
@@ -446,7 +616,7 @@ fn qml_color(c: Color) -> String {
     }
 }
 
-/// Palette, corner softness, typography and dither tone for the Omarchy bar plugin.
+/// Palette, corner softness, typography and cube-backdrop tones for the Omarchy bar plugin.
 pub fn appearance_data(s: &Refect) -> serde_json::Value {
     let system_dark = SYSTEM_DARK.with(|c| c.get());
     let (dark, c) = resolve_palette(s, system_dark);
@@ -473,6 +643,7 @@ pub fn appearance_data(s: &Refect) -> serde_json::Value {
         "user_scale": s.user_scale,
         "ui_scale": UI_SCALE.with(|c| c.get()),
         "reduced_motion": REDUCED_MOTION.with(|c| c.get()),
+        "text_shadow": s.text_shadow,
         "colors": {
             "bg": qml_color(c.bg),
             "page": qml_color(page),
@@ -504,12 +675,12 @@ pub fn appearance_data(s: &Refect) -> serde_json::Value {
 }
 
 thread_local! {
-    /// The window's dithered background, rebuilt only when its two colours change.
+    /// The workspace's pixelated-cube backdrop, rebuilt only when its colours change.
     static DITHER_BG: RefCell<Option<(u64, rune::Pixels)>> = const { RefCell::new(None) };
 }
 
-/// Ordered-dither gradient matching the Omarchy plugin backdrop: a soft accent glow
-/// in the upper right that breaks into a Bayer dot field and fades into the page.
+/// Pixelated cube mosaic matching the Omarchy plugin backdrop: a regular grid of small
+/// accent-tinted cubes that dissolves gently into the page.
 fn dither_background(p: &Paint) -> rune::Pixels {
     let page = page_bg(p.dark, &p.c);
     let dot = dither_tone(p.dark, page, p.c.accent);
@@ -530,28 +701,21 @@ fn dither_background(p: &Paint) -> rune::Pixels {
                 return px.clone();
             }
         }
-        // Shadowy ordered-dither backdrop: a fine 8x8 Bayer field in the top third.
-        // A broad shadow wash blooms from the upper right while lighter accent washes
-        // lift the upper left and middle, and everything dissolves into the page.
+        // Pixelated cube mosaic: a regular grid of small beveled cubes in accent-derived
+        // tones, gently dissolving down the workspace. The grid stays even across the width
+        // (no radial hotspot); only a soft vertical gradient and a faint per-cube shimmer
+        // keep the material alive while staying subordinate to foreground text and icons.
         const W: u32 = 1600;
         const H: u32 = 1000;
-        const CELL: u32 = 2;
-        const BAYER: [u8; 64] = [
-            0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26,
-            12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22,
-            3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25,
-            15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21,
-        ];
+        const CELL: u32 = 16;
+        const CUBE: u32 = 10;
+        const PAD: u32 = (CELL - CUBE) / 2;
         let srgb = |v: f32| -> f32 {
             let v = v.clamp(0.0, 1.0);
             let s = if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
             s * 255.0
         };
         let encode = |c: Color| -> [f32; 3] { [srgb(c.r), srgb(c.g), srgb(c.b)] };
-        let page_rgb = encode(page);
-        let shadow_rgb = encode(dot);
-        let wash_rgb = encode(wash);
-        let mix_rgb = encode(dot.mix(wash, 0.45));
         let bytes = |rgb: [f32; 3]| -> [u8; 3] {
             [
                 rgb[0].round().clamp(0.0, 255.0) as u8,
@@ -559,65 +723,60 @@ fn dither_background(p: &Paint) -> rune::Pixels {
                 rgb[2].round().clamp(0.0, 255.0) as u8,
             ]
         };
+        let page_rgb = encode(page);
+        let body_rgb = encode(dot.mix(wash, 0.45));
+        let lit_rgb = encode(wash.mix(Color::WHITE, if p.dark { 0.03 } else { 0.02 }));
+        let shade_rgb = encode(dot.mix(Color::BLACK, if p.dark { 0.18 } else { 0.12 }));
         let page_b = bytes(page_rgb);
-        let shadow_b = bytes(shadow_rgb);
-        let wash_b = bytes(wash_rgb);
-        let mix_b = bytes(mix_rgb);
+        let blend = |face: [f32; 3], w: f32| -> [u8; 3] {
+            let w = w.clamp(0.0, 1.0);
+            bytes([
+                page_rgb[0] + (face[0] - page_rgb[0]) * w,
+                page_rgb[1] + (face[1] - page_rgb[1]) * w,
+                page_rgb[2] + (face[2] - page_rgb[2]) * w,
+            ])
+        };
         let mut rgba = vec![0u8; (W * H * 4) as usize];
         for px in rgba.chunks_exact_mut(4) {
             px.copy_from_slice(&[page_b[0], page_b[1], page_b[2], 255]);
         }
         let cols = W.div_ceil(CELL);
-        let rows = ((H as f32 * 0.32) / CELL as f32).ceil() as u32;
+        let rows = H.div_ceil(CELL);
+        let mut set_px = |x: u32, y: u32, c: [u8; 3]| {
+            if x < W && y < H {
+                let i = ((y * W + x) * 4) as usize;
+                rgba[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+        };
         for cy in 0..rows {
             let ny = (cy as f32 + 0.5) / rows as f32;
+            let fade = (1.0 - ny * 1.06).clamp(0.0, 1.0).powf(1.15);
+            if fade <= 0.004 {
+                continue;
+            }
             for cx in 0..cols {
                 let nx = (cx as f32 + 0.5) / cols as f32;
-                let th = (BAYER[((cy & 7) * 8 + (cx & 7)) as usize] as f32 + 0.5) / 64.0;
-                let th_l = (BAYER[(((cy + 5) & 7) * 8 + ((cx + 3) & 7)) as usize] as f32 + 0.5) / 64.0;
-
-                // Shadow wash: a soft top-right bloom plus a thin top-edge gradient.
-                let dx = (nx - 0.74) * 1.05;
-                let dy = (ny + 0.06) * 1.32;
-                let bloom = (1.0 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0).powf(1.65);
-                let top = (1.0 - ny).powf(2.2) * (0.30 + 0.70 * nx);
-                let shadow_cov = (bloom * 0.40 + top * 0.13).min(0.42);
-
-                // Lighter wash: a broad accent highlight from the upper left and a faint
-                // middle band, kept sparse so it reads as light rather than noise.
-                let lx = (nx - 0.15) * 1.18;
-                let ly = (ny + 0.16) * 1.08;
-                let l1 = (1.0 - (lx * lx + ly * ly).sqrt()).clamp(0.0, 1.0).powf(1.55);
-                let lx2 = (nx - 0.46) * 1.85;
-                let ly2 = (ny + 0.10) * 1.15;
-                let l2 = (1.0 - (lx2 * lx2 + ly2 * ly2).sqrt()).clamp(0.0, 1.0).powf(2.0);
-                let light_cov = (l1 * 0.14 + l2 * 0.055).min(0.18);
-
-                // A barely-there continuous veil under the dots keeps the gradient smooth.
-                let veil = light_cov * 0.35;
-                let noise = (th - 0.5) * 1.1;
-                let base = [
-                    page_rgb[0] + (wash_rgb[0] - page_rgb[0]) * veil + noise,
-                    page_rgb[1] + (wash_rgb[1] - page_rgb[1]) * veil + noise,
-                    page_rgb[2] + (wash_rgb[2] - page_rgb[2]) * veil + noise,
-                ];
-                let is_shadow = shadow_cov > th;
-                let is_light = light_cov > th_l;
-                let color = if is_shadow && is_light {
-                    mix_b
-                } else if is_shadow {
-                    shadow_b
-                } else if is_light {
-                    wash_b
-                } else {
-                    bytes(base)
-                };
-                let x0 = cx * CELL;
-                let y0 = cy * CELL;
-                for y in y0..(y0 + CELL).min(H) {
-                    for x in x0..(x0 + CELL).min(W) {
-                        let i = ((y * W + x) * 4) as usize;
-                        rgba[i..i + 4].copy_from_slice(&[color[0], color[1], color[2], 255]);
+                let center = 1.0 - (2.0 * nx - 1.0).abs();
+                // Subtle deterministic shimmer per cube keeps the grid from looking stamped.
+                let hash = cx.wrapping_mul(374761393) ^ cy.wrapping_mul(668265263);
+                let shimmer = 0.92 + (((hash >> 11) & 0xff) as f32 / 255.0) * 0.08;
+                let strength = if p.dark { 0.42 } else { 0.52 };
+                let w = (fade * strength * (0.88 + 0.12 * center) * shimmer).clamp(0.0, 0.70);
+                let body_c = blend(body_rgb, w * 0.94);
+                let lit_c = blend(lit_rgb, w);
+                let shade_c = blend(shade_rgb, w * 0.90);
+                let x0 = cx * CELL + PAD;
+                let y0 = cy * CELL + PAD;
+                for fy in 0..CUBE {
+                    for fx in 0..CUBE {
+                        let c = if fx < 2 || fy < 2 {
+                            lit_c
+                        } else if fx >= CUBE - 2 || fy >= CUBE - 2 {
+                            shade_c
+                        } else {
+                            body_c
+                        };
+                        set_px(x0 + fx, y0 + fy, c);
                     }
                 }
             }
@@ -636,23 +795,58 @@ fn dither_background(p: &Paint) -> rune::Pixels {
 pub fn view(s: &Refect, cx: &mut Cx<Refect>) -> El {
     set_look(s.font, s.text_size, s.corner);
     SYSTEM_DARK.with(|c| c.set(cx.system_dark()));
-    REDUCED_MOTION.with(|c| c.set(cx.system_reduced_motion()));
-    if let Some(w) = cx.layout_size("window").map(|sz| sz[0]).filter(|w| *w > 1.0) {
-        WINDOW_W.with(|c| c.set(w));
+    let reduced = cx.system_reduced_motion();
+    REDUCED_MOTION.with(|c| c.set(reduced));
+    if let Some(raw) = cx.layout_size("window").map(|sz| sz[0]).filter(|w| *w > 1.0) {
+        let mut r = s.resize.get();
+        let mut dirty = false;
+        if !r.measured {
+            r.measured = true;
+            r.target = raw;
+            r.shown = raw;
+            r.vel = 0.0;
+            dirty = true;
+        } else if (r.target - raw).abs() > 0.25 || (reduced && (r.shown - raw).abs() > 0.01) {
+            r.target = raw;
+            if reduced {
+                r.shown = raw;
+                r.vel = 0.0;
+            }
+            dirty = true;
+        }
+        if dirty {
+            s.resize.set(r);
+        }
+        // During a shrink, let the real width drive breakpoints so the narrow layout never
+        // stays cramped waiting for the spring; growth waits for the smoothed width.
+        let break_w = if reduced { raw } else { r.shown.min(raw) };
+        WINDOW_W.with(|c| c.set(break_w));
         WINDOW_MEASURED.with(|c| c.set(true));
     }
-    let width = WINDOW_W.with(|c| c.get());
+    let r = s.resize.get();
+    let smoothed = if reduced { r.target } else { r.shown };
     let zoom = s.user_scale.clamp(0.75, 1.50);
     USER_SCALE.with(|c| c.set(zoom));
-    UI_SCALE.with(|c| c.set(window_scale(width) * zoom));
+    UI_SCALE.with(|c| c.set(window_scale(smoothed) * zoom));
     let p = paint(s, cx);
+    // Text shadow is applied only to the main workspace text over the cube backdrop;
+    // chrome, sidebar rows and the settings/preferences screens stay crisp without it.
+    let shadow = if s.text_shadow {
+        if p.dark { Color::BLACK.alpha(0.30) } else { Color::BLACK.alpha(0.15) }
+    } else {
+        Color::TRANSPARENT
+    };
+    TEXT_SHADOW.with(|c| c.set(Color::TRANSPARENT));
+    // The cube backdrop belongs to the workspace/settings surface only; the dock and
+    // the translucent preset sidebar sit on the plain page colour so the dot pattern never
+    // shows through the preset list.
     let mut window = row()
         .key("window")
         .w_full()
         .h_full()
         .fill(page_bg(p.dark, &p.c))
-        .pixels(&dither_background(&p))
-        .motion(motion::INSTANT)
+        .motion(rune::Spring::NONE)
+        .on_layout_tx(note_window_layout)
         .child(dock(s, p))
         .child(hair("dock-hair", p));
     if s.view == Workspace::Settings {
@@ -665,18 +859,23 @@ pub fn view(s: &Refect, cx: &mut Cx<Refect>) -> El {
         }
         return window;
     }
-    let narrow = width < SIDEBAR_COLLAPSE_W;
-    let sidebar_visible = if narrow { s.sidebar_open } else { s.sidebar_pinned };
-    // Keep the preset sidebar inline (never floating over the workspace) so it slides
-    // cleanly in and out beside the dock in both wide and narrow/tiled windows.
-    if sidebar_visible {
+    // The sidebar stays mounted and its shell width eases between the full width and zero,
+    // so opening/closing slides the pane and resizes the workspace together.
+    let sidebar_w = s.sidebar.get().shown;
+    if sidebar_w > 0.5 {
         window = window
             .child(
-                sidebar(s, p)
-                    .transition(Transition::offset(-14.0, 0.0).combined(Transition::opacity())),
+                el()
+                    .key("sidebar-shell")
+                    .w(sidebar_w)
+                    .h_full()
+                    .clip_fade(1.0, 1.0, 1.0, 1.0)
+                    .transition(Transition::none())
+                    .child(sidebar(s, p)),
             )
             .child(hair("side-hair", p));
     }
+    TEXT_SHADOW.with(|c| c.set(shadow));
     window = window.child(main_pane(s, cx, p));
     window
 }
@@ -716,7 +915,7 @@ fn dock(s: &Refect, p: Paint) -> El {
         .pt(sc(13.0))
         .pb(sc(12.0))
         .gap(sc(5.0))
-        .motion(motion::INSTANT)
+        .motion(rune::Spring::NONE)
         .child(canvas(mark_shape(t.accent)).key("dock-mark").size(sc(21.0), sc(19.0)).a11y_hidden())
         .child(el().key("dock-space").h(7.0))
         .child(dock_button(
@@ -1018,18 +1217,18 @@ fn sidebar(s: &Refect, p: Paint) -> El {
         filter_bar
     };
 
-    // Translucent, shadowy surface: the dithered page glows through the panel while list text
-    // stays crisp. A vertical shade deepens the top and bottom edges like a soft inner shadow.
+    // Translucent, shadowy surface over the plain page (never over the workspace mosaic), so
+    // list text stays crisp while a vertical shade deepens the edges like a soft inner shadow.
     let side_fill = if p.dark {
         page_bg(p.dark, &p.c)
             .mix(t.rail, 0.36)
             .mix(t.accent, 0.04)
-            .alpha(0.60)
+            .alpha(0.78)
     } else {
         page_bg(p.dark, &p.c)
             .mix(t.rail, 0.22)
             .mix(t.accent, 0.02)
-            .alpha(0.74)
+            .alpha(0.86)
     };
     let edge_shade = Color::BLACK.alpha(if p.dark { 0.22 } else { 0.05 });
     let mut side = col()
@@ -1037,6 +1236,7 @@ fn sidebar(s: &Refect, p: Paint) -> El {
         .w(sc(SIDEBAR_W))
         .h_full()
         .motion(motion::INSTANT)
+        .transition(Transition::none())
         .fill(side_fill)
         .linear_gradient(
             std::f32::consts::PI,
@@ -1522,9 +1722,10 @@ fn main_pane(s: &Refect, cx: &mut Cx<Refect>, p: Paint) -> El {
         .min_w(0.0)
         .min_h(0.0)
         .h_full()
+        .pixels(&dither_background(&p))
         .padding(sc(16.0))
         .gap(sc(10.0))
-        .motion(motion::INSTANT)
+        .motion(rune::Spring::NONE)
         .width_leads();
     if s.view == Workspace::Create {
         return pane
@@ -3811,6 +4012,7 @@ fn settings_pane(s: &Refect, p: Paint) -> El {
         .min_w(0.0)
         .h_full()
         .fill(page_bg(p.dark, &p.c).alpha(0.74))
+        .pixels(&dither_background(&p))
         .items_center()
         .motion(motion::GLIDE)
         .transition(Transition::offset(10.0, 0.0).combined(Transition::opacity()))
@@ -4247,6 +4449,24 @@ fn appearance_rows(s: &Refect, p: Paint) -> Vec<El> {
             "Corner radius",
             "Soften or sharpen cards, buttons, fields and switches. Switch knobs turn fully round with Round.",
             corner_control(s, p),
+            p,
+        ),
+        setting_row(
+            "text-shadow",
+            "Text shadow",
+            "Add a soft blurred shadow behind text so it stays legible over the backdrop and panels.",
+            switch("setting-text-shadow", "Text shadow", s.text_shadow, p, |s, tx| {
+                s.set_text_shadow(!s.text_shadow, tx)
+            }),
+            p,
+        ),
+        setting_row(
+            "sidebar-animation",
+            "Animated sidebar",
+            "Glide the preset sidebar open and closed instead of snapping it between widths.",
+            switch("setting-sidebar-animation", "Animated sidebar", s.sidebar_animation, p, |s, tx| {
+                s.set_sidebar_animation(!s.sidebar_animation, tx)
+            }),
             p,
         ),
     ]);

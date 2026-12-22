@@ -39,18 +39,23 @@ omarchy agent look plugin plugins/othmane.refect --out plugin-preview.png
 - **Instant status mirror**: the app rewrites `$XDG_CACHE_HOME/refect/status.json`
   atomically after state changes. While open, the widget watches that file
   (`FileView` with `watchChanges`), so preset/output/bypass changes in the app appear
-  immediately instead of waiting for the 4-second fallback timer.
+  immediately instead of waiting for the 4-second fallback timer. The widget also watches
+  `settings.json` and the Omarchy theme file so appearance changes sync without a full
+  resync.
 - **Appearance**: `status.appearance` carries the resolved palette, corner factor,
-  font, text scale, reduced-motion flag and selected extra theme, so the popup matches
-  the app in every color scheme (System, Dark, Light, Omarchy) and extra theme. When the
-  app is offline, the popup falls back to its dark Local-AI-style palette.
+  font, text scale, reduced-motion flag, text-shadow toggle and selected extra theme, so
+  the popup matches the app in every color scheme (System, Dark, Light, Omarchy) and
+  extra theme. When the app is offline, the popup falls back to a dark Vercel-style
+  palette.
 - **Settings and theme changes**: the widget also watches
   `~/.config/refect/settings.json` and
   `~/.local/state/omarchy/current/theme/colors.toml` and refreshes status when they
   change.
-- **Compact look**: the popup uses an ordered-dither header backdrop, thin icon buttons,
-  borderless icon pills with shadow rather than outlines, and the app's rounded corners
-  and font choices. A compact layout keeps the popup short; lists scroll when needed.
+- **Compact look**: the popup carries the same pixelated cube mosaic behind its header,
+  thin icon buttons, borderless icon pills with soft shadow rather than outlines, and the
+  app's rounded corners and font choices. Its weak blurred glyph shadow follows the app's
+  **Text shadow** setting and is limited to the header text. A compact layout keeps the
+  popup short; lists scroll when needed.
 
 ## Controls
 
@@ -59,7 +64,8 @@ omarchy agent look plugin plugins/othmane.refect --out plugin-preview.png
   preset and bypass state.
 - **Preset rows**: click to select an installed preset (AutoEQ entries appear only after
   they are installed in the app's Preset library; saved My presets always appear).
-  The edited marker mirrors the app.
+  Edited presets show a pencil; only edited presets show an accent revert control, and
+  reset/revert affects just that preset's draft.
 - **Bypass / Auto preamp / Auto output**: switches matching the app settings.
 - **Outputs**: choose the equalized hardware output; **Output auto** follows the system
   default as hardware changes.

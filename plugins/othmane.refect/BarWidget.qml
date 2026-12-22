@@ -44,7 +44,7 @@ Panel {
   readonly property real panelWidth: 364
   readonly property real bodyWidth: 384
 
-  // Palette, corner radius, font and dither tone resolved by the running app.
+  // Palette, corner radius, font and cube-backdrop tones resolved by the running app.
   readonly property var appearance: status && status.appearance ? status.appearance : null
   readonly property var preset: status && status.preset ? status.preset : null
   readonly property var outputs: status && Array.isArray(status.outputs) ? status.outputs : []

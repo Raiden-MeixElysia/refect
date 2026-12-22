@@ -11,7 +11,7 @@ talks to the same running app through `refect-cli`.
 | Path | Role |
 | --- | --- |
 | `app/src/main.rs` | `Refect` state, actions, background audio sync, poll loop, status publishing, tray, scenes, tests |
-| `app/src/view.rs` | All UI: palette resolution, dither backdrop, dock, sidebar, EQ workspace, catalog, settings, theme picker |
+| `app/src/view.rs` | All UI: palette resolution, pixelated cube backdrop, dock, sidebar, EQ workspace, catalog, settings, theme picker |
 | `app/src/ctl.rs` | Unix-socket IPC server (`serve`), `status_data`, command handling |
 | `app/src/prefs.rs` | `settings.json` persistence, `ThemeMode` / `Accent` / font / text size / corner enums, Omarchy theme loader |
 | `app/src/presets.rs` | Bundled AutoEQ + saved JSON preset loading and saving |
@@ -43,11 +43,14 @@ sink. The UI thread only exchanges atomics with the engine.
 Slow work is never done in Rune's `poll`:
 
 - **Background sync worker** (`refect-audio-sync`): calls `system::sync_snapshot()` to
-  enumerate outputs, the default sink, playback streams and per-app volume/mute. It sleeps
-  up to 750 ms or until woken by a generation bump, then sends a snapshot over a channel.
-- **`poll`** drains only the newest snapshot, applies output/autoload/app changes, pulls
-  the engine's spectrum and status, serves IPC commands, refreshes the tray, and
-  publishes status when needed. No blocking `pactl`/`wpctl` call runs per frame.
+  enumerate outputs, the default sink, playback streams and per-app volume/mute every 5 s,
+  or sooner when woken by a state-change signal, then sends a snapshot over a channel.
+  `poll` drains only the newest snapshot.
+- **`poll`** applies output/autoload/app changes, pulls the engine's spectrum and status,
+  serves IPC commands, refreshes the tray, and publishes status when needed. It wakes at
+  33 ms while audio is active (250 ms otherwise), checks the Omarchy theme stamp every
+  750 ms and reparses the theme file only when the stamp changes. No blocking
+  `pactl`/`wpctl` call runs per frame.
 - **Status mirror**: `publish_status` serializes the same JSON envelope the CLI returns and
   writes it atomically to `$XDG_CACHE_HOME/refect/status.json` (fallback
   `~/.cache/refect/status.json`) only when the payload changed. The Omarchy plugin watches
@@ -117,18 +120,24 @@ See [CLI.md](CLI.md) for the full command list.
   trigger shows a 5-band preview strip, the active theme name and a chevron. It opens an
   anchored, searchable, scrollable menu (at the window root so it escapes the settings
   scroll clip). `Default` means no extra theme and uses the app palette with the chosen
-  accent; picking an extra theme supplies its own accent and surfaces. 46 extra themes
-  each have a light and dark variant and automatically follow the resolved light/dark state.
+  accent; picking an extra theme supplies its own accent and surfaces. Vercel is selected
+  on first run and restored by `Reset appearance`. 46 extra themes each have a light and
+  dark variant and automatically follow the resolved light/dark state.
 - **Accent swatches**: shown only when no extra theme is active. With an extra theme the
   row displays `From <theme>` with the theme's accent swatch. Omarchy derives the accent
   from the theme.
 - **Shared appearance**: `appearance_data` emits resolved colors, corner factor, font,
-  text scale, reduced-motion flag and theme pack id/name. The plugin receives the same
-  appearance through status, so both windows always match.
-- **Painting**: the root paints the page color and a procedurally generated ordered-dither
-  backdrop derived from page, accent and light/dark tone. The sidebar is a translucent
-  surface with a vertical edge shade and soft shadow; cards sit above it. The palette is
-  memoized in `view.rs` and derived purely from state.
+  text scale, reduced-motion flag, text-shadow toggle and theme pack id/name. The plugin
+  receives the same appearance through status, so both windows always match.
+- **Painting**: the workspace paints a cached pixelated cube mosaic derived from page,
+  accent and light/dark tone — a regular grid of small beveled cubes fading down the
+  height, even across the width and subordinate to foreground content. The sidebar is a
+  clean translucent surface with a vertical edge shade and soft shadow; the texture never
+  shows through preset rows, and the dock stays plain. The palette and mosaic are memoized
+  in `view.rs` and derived purely from state.
+- **Text shadow**: a weak, blurred, centered glyph shadow is applied only to the main
+  workspace text over the cube backdrop. Settings, chrome, sidebar rows and dock stay
+  crisp; the `text_shadow` preference controls it and is mirrored to the plugin.
 
 Implementation details and the theme list are in [THEMES.md](THEMES.md).
 
@@ -140,9 +149,12 @@ Implementation details and the theme list are in [THEMES.md](THEMES.md).
 - Narrow windows (`< 1100 px`, or tiled narrow) collapse the sidebar into an overlay
   drawer with a scrim and a close button, and move title-bar actions into an overflow
   menu. The equalizer workspace and settings reflow to the available width.
-- All major surfaces use Rune's motion presets and transitions (tile-dependent scale,
-  press feedback, cross-fades, anchored menu entrance), with reduced-motion respected
-  from the desktop preference and propagated to the plugin.
+- Window resizing smooths width changes with a critically damped spring (`omega = 16`)
+  measured from final layout width, and the sidebar glides open/closed with the same
+  spring; both snap under reduced motion or when `sidebar_animation` is off. All major
+  surfaces also use Rune's motion presets and transitions (tile-dependent scale, press
+  feedback, cross-fades, anchored menu entrance), with reduced motion propagated to the
+  plugin.
 - Text scales with the text-size setting; long names truncate or wrap rather than
   colliding, and the settings card scrolls when it exceeds the window height.
 - Selected preset rows deliberately avoid a filled panel: a slim accent bar marks the
@@ -153,8 +165,8 @@ Implementation details and the theme list are in [THEMES.md](THEMES.md).
 `plugins/othmane.refect` is a Quickshell bar widget (`Panel`) plus a popup drawn in
 `Body.qml`. It reads status via `refect-cli --json` on open and mirrors the app's
 atomic status file while open; settings and Omarchy theme files are watched to trigger
-refreshes. It shares the app's palette, corner softness, font, text scale, dither tone
-and reduced motion. See [PLUGIN.md](PLUGIN.md).
+refreshes. It shares the app's palette, corner softness, font, text scale, cube-mosaic
+tones, text-shadow toggle and reduced motion. See [PLUGIN.md](PLUGIN.md).
 
 ## Install layout
 
@@ -169,8 +181,8 @@ icons, launcher and preset skill work standalone.
 ## Tests and snapshots
 
 `cargo test` covers DSP, audio helpers, persistence/preset helpers, CLI parsing and the
-Rune UI state machine (layout regions, responsive drawer, settings, theme picker, preset
-catalog, drafts, imports). Headless renders use:
+Rune UI state machine (layout regions, responsive drawer, animated sidebar, resize
+spring, settings, theme picker, preset catalog, drafts, imports). Headless renders use:
 
 ```sh
 target/debug/refect --snap out.png --scene catalog --at 1 --scale 1 --size 1120x740

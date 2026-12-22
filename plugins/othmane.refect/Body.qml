@@ -3,9 +3,9 @@ import QtQuick.Effects
 import QtQuick.Shapes
 
 // Refect's bar panel, drawn in the compact style of Omarchy's Local AI panel
-// with an ordered-dither gradient behind the header instead of a picture.
-// Colours, corner softness, typography and dither tone follow the running
-// app's resolved appearance; the Local AI palette is the offline fallback.
+// with a pixelated cube mosaic behind the header instead of a picture.
+// Colours, corner softness, typography and cube tones follow the running
+// app's resolved appearance; the Vercel palette is the offline fallback.
 // Every length is in Refect panel units, times `u`. The card is laid out at
 // 384 units wide, while BarWidget gives it 352 shell units, so the popup is
 // roomier without scaling its text and controls up.
@@ -33,15 +33,15 @@ FocusScope {
   readonly property real visibleOutputRows: 3
 
   readonly property var fallbackColors: ({
-    bg: "#161616", page: "#111112", panel: "#1c1c1c", panel_hi: "#262524",
-    text: "#eceae6", muted: "#aaa7a1", faint: "#777570",
-    accent: "#f2efe9", ink: "#12120f", accent_text: "#12120f",
-    switch_on: "#f2efe9", on_knob: "#12120f",
-    border: "#353432", border_soft: "#2a2928",
-    hover: "#242322", press: "#2c2b2a",
-    track: "#3a3937", knob: "#d6d3cd",
-    fill_neutral: "#454340", ok: "#8fbf7f", warn: "#e0a35a", err: "#dc143c",
-    grid: "#2a2928", dither: "#39342e", wash: "#5d4f3d"
+    bg: "#000000", page: "#000000", panel: "#0e0e0e", panel_hi: "#191919",
+    text: "#ededed", muted: "#878787", faint: "#5f5f5f",
+    accent: "#63acf9", ink: "#000000", accent_text: "#000000",
+    switch_on: "#63acf9", on_knob: "#000000",
+    border: "#252525", border_soft: "#181818",
+    hover: "#161616", press: "#202020",
+    track: "#2a2a2a", knob: "#d4d4d4",
+    fill_neutral: "#333333", ok: "#4aad5c", warn: "#c68700", err: "#f75559",
+    grid: "#1a1a1a", dither: "#0c1724", wash: "#182b42"
   })
   readonly property var look: appearance && appearance.colors
     ? appearance
@@ -78,6 +78,8 @@ FocusScope {
   readonly property color cInk: col("ink")
   readonly property color cDither: col("dither")
   readonly property color cWash: col("wash")
+  readonly property bool darkTheme: look ? look.dark !== false : true
+  readonly property bool textShadow: look ? look.text_shadow !== false : true
   readonly property real corner: look ? Math.max(0.2, Number(look.corner_factor) || 1) : 1
   readonly property real textScale: look ? Math.max(0.8, Math.min(1.3, Number(look.text_scale) || 1)) : 1
   readonly property string appFont: look ? String(look.font || "") : ""
@@ -179,6 +181,17 @@ FocusScope {
     lineHeight: lh > 0 ? lh / 1.303 : 1
     elide: Text.ElideRight
     Behavior on color { ColorAnimation { duration: body.reduceMotion ? 0 : 150 } }
+    // Weak, centered blur hugging the glyphs: enough separation over the cube backdrop without
+    // reading as a drop shadow. Follows the app's Text shadow setting.
+    layer.enabled: body.textShadow
+    layer.smooth: true
+    layer.effect: MultiEffect {
+      shadowEnabled: true
+      shadowColor: Qt.rgba(0, 0, 0, body.darkTheme ? 0.34 : 0.18)
+      shadowBlur: 0.65
+      shadowVerticalOffset: 0
+      shadowHorizontalOffset: 0
+    }
   }
 
   component Icon: Item {
@@ -459,9 +472,9 @@ FocusScope {
     color: body.cBg
   }
 
-  // Ordered-dither gradient: a broad shadow wash from the upper right and lighter
-  // accent washes from the upper left, rendered as a fine 8x8 Bayer field that
-  // dissolves into the page. Mirrors the app window's backdrop.
+  // Pixelated cube mosaic: a regular grid of small beveled cubes in accent-derived
+  // tones, dimmed and dissolving down the header in a gentle gradient, matching the
+  // app's workspace backdrop without radial hotspots.
   Canvas {
     id: dither
     x: 0; y: 0
@@ -472,8 +485,10 @@ FocusScope {
     property real dotKey: body.u
     property color dotColor: body.cDither
     property color washColor: body.cWash
+    property color pageColor: body.cBg
     onDotColorChanged: requestPaint()
     onWashColorChanged: requestPaint()
+    onPageColorChanged: requestPaint()
     onDotKeyChanged: requestPaint()
     onWidthChanged: requestPaint()
     onHeightChanged: requestPaint()
@@ -484,67 +499,46 @@ FocusScope {
       if (width <= 0 || height <= 0) return
       ctx.fillStyle = body.rgbaString(body.cBg, 1)
       ctx.fillRect(0, 0, width, height)
-      // Subtle continuous veils under the dots keep the wash gradient smooth.
-      function veil(cx, cy, r, alpha) {
-        var g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r)
-        g.addColorStop(0, body.rgbaString(body.cWash, alpha))
-        g.addColorStop(1, body.rgbaString(body.cWash, 0))
-        ctx.fillStyle = g
-        ctx.fillRect(0, 0, width, height)
-      }
-      veil(width * 0.15, -height * 0.16, width * 0.85, 0.045)
-      veil(width * 0.46, -height * 0.10, width * 0.62, 0.02)
-      var cell = Math.max(2, Math.round(2 * body.u))
+      var cell = Math.max(7, Math.round(11 * body.u))
+      var cube = Math.max(5, Math.round(cell * 0.625))
+      var pad = Math.floor((cell - cube) / 2)
+      var edge = Math.max(1, Math.round(cube * 0.2))
       var cols = Math.ceil(width / cell)
       var rows = Math.ceil(height / cell)
-      var bayer = [
-        0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26,
-        12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30, 54, 22,
-        3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25,
-        15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23, 61, 29, 53, 21
-      ]
-      var shadow = []
-      var light = []
-      var both = []
+      var bodyColor = Qt.rgba(
+        body.cDither.r * 0.55 + body.cWash.r * 0.45,
+        body.cDither.g * 0.55 + body.cWash.g * 0.45,
+        body.cDither.b * 0.55 + body.cWash.b * 0.45, 1)
+      var litColor = Qt.rgba(
+        body.cWash.r + (1 - body.cWash.r) * (body.darkTheme ? 0.03 : 0.02),
+        body.cWash.g + (1 - body.cWash.g) * (body.darkTheme ? 0.03 : 0.02),
+        body.cWash.b + (1 - body.cWash.b) * (body.darkTheme ? 0.03 : 0.02), 1)
+      var dim = body.darkTheme ? 0.18 : 0.12
+      var shadeColor = Qt.rgba(
+        body.cDither.r * (1 - dim), body.cDither.g * (1 - dim), body.cDither.b * (1 - dim), 1)
+      var strength = body.darkTheme ? 0.42 : 0.52
       for (var y = 0; y < rows; y++) {
         var ny = (y + 0.5) / rows
+        var fade = Math.pow(Math.max(0, 1 - ny * 1.06), 1.15)
+        if (fade <= 0.004) continue
         for (var x = 0; x < cols; x++) {
           var nx = (x + 0.5) / cols
-          var th = (bayer[(y & 7) * 8 + (x & 7)] + 0.5) / 64
-          var thL = (bayer[((y + 5) & 7) * 8 + ((x + 3) & 7)] + 0.5) / 64
-          var dx = (nx - 0.74) * 1.05
-          var dy = (ny + 0.06) * 1.32
-          var bloom = Math.pow(Math.max(0, 1 - Math.sqrt(dx * dx + dy * dy)), 1.65)
-          var top = Math.pow(1 - ny, 2.2) * (0.30 + 0.70 * nx)
-          var shadowCov = Math.min(0.42, bloom * 0.40 + top * 0.13)
-          var lx = (nx - 0.15) * 1.18
-          var ly = (ny + 0.16) * 1.08
-          var l1 = Math.pow(Math.max(0, 1 - Math.sqrt(lx * lx + ly * ly)), 1.55)
-          var lx2 = (nx - 0.46) * 1.85
-          var ly2 = (ny + 0.10) * 1.15
-          var l2 = Math.pow(Math.max(0, 1 - Math.sqrt(lx2 * lx2 + ly2 * ly2)), 2.0)
-          var lightCov = Math.min(0.18, l1 * 0.14 + l2 * 0.055)
-          var isShadow = shadowCov > th
-          var isLight = lightCov > thL
-          if (isShadow && isLight) both.push([x, y])
-          else if (isShadow) shadow.push([x, y])
-          else if (isLight) light.push([x, y])
+          var center = 1 - Math.abs(2 * nx - 1)
+          var hash = ((x * 374761393) ^ (y * 668265263)) >>> 0
+          var shimmer = 0.92 + (((hash >>> 11) & 0xff) / 255) * 0.08
+          var w = Math.min(0.70, fade * strength * (0.88 + 0.12 * center) * shimmer)
+          var x0 = x * cell + pad
+          var y0 = y * cell + pad
+          ctx.fillStyle = body.rgbaString(bodyColor, (w * 0.94).toFixed(4))
+          ctx.fillRect(x0, y0, cube, cube)
+          ctx.fillStyle = body.rgbaString(shadeColor, (w * 0.90).toFixed(4))
+          ctx.fillRect(x0, y0 + cube - edge, cube, edge)
+          ctx.fillRect(x0 + cube - edge, y0, edge, cube)
+          ctx.fillStyle = body.rgbaString(litColor, w.toFixed(4))
+          ctx.fillRect(x0, y0, cube, edge)
+          ctx.fillRect(x0, y0, edge, cube)
         }
       }
-      function paint(cells, style) {
-        if (cells.length === 0) return
-        ctx.fillStyle = style
-        for (var i = 0; i < cells.length; i++) {
-          ctx.fillRect(cells[i][0] * cell, cells[i][1] * cell, cell, cell)
-        }
-      }
-      paint(shadow, body.rgbaString(body.cDither, 1))
-      paint(light, body.rgbaString(body.cWash, 1))
-      var mixed = Qt.rgba(
-        (body.cDither.r + body.cWash.r) / 2,
-        (body.cDither.g + body.cWash.g) / 2,
-        (body.cDither.b + body.cWash.b) / 2, 1)
-      paint(both, body.rgbaString(mixed, 1))
     }
   }
 
@@ -569,7 +563,7 @@ FocusScope {
     width: brandRow.implicitWidth + 22 * body.u
     radius: Math.min(height / 2, body.rr(15))
     color: Qt.rgba(body.cBg.r, body.cBg.g, body.cBg.b, 0.88)
-    // No outline on the icon container: a soft shadow lifts it off the dither field.
+    // No outline on the icon container: a soft shadow lifts it off the backdrop.
     layer.enabled: true
     layer.effect: MultiEffect {
       shadowEnabled: true
@@ -610,7 +604,7 @@ FocusScope {
     height: 30 * body.u
     radius: Math.min(height / 2, body.rr(15))
     color: Qt.rgba(body.cBg.r, body.cBg.g, body.cBg.b, 0.88)
-    // No outline on the icon container: a soft shadow lifts it off the dither field.
+    // No outline on the icon container: a soft shadow lifts it off the backdrop.
     layer.enabled: true
     layer.effect: MultiEffect {
       shadowEnabled: true

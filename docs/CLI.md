@@ -32,6 +32,7 @@ refect-cli rescan                         # reload preset files from disk
 refect-cli bypass on                      # compare against unprocessed sound
 refect-cli reset                          # discard edits to the selected preset
 refect-cli reset "HD 600"                 # discard edits for one preset
+refect-cli revert "HD 600"                # alias for reset on that preset
 refect-cli preamp -6                      # -24..24 dB
 refect-cli auto-preamp on                 # keep preamp trimmed so peaks stay at 0 dB
 refect-cli autoload "HD 600"              # autoload for the current output
@@ -83,26 +84,34 @@ refect-cli delete "Bass lift"
 {
   "dark": true,
   "theme": "system",
-  "theme_pack": "",
-  "theme_pack_name": "Default",
+  "theme_pack": "vercel",
+  "theme_pack_name": "Vercel",
   "accent_choice": "amber",
   "corner": "sharp",
   "corner_factor": 0.4,
   "font": "sans",
   "text_size": "default",
   "text_scale": 1.0,
+  "user_scale": 1.0,
+  "ui_scale": 1.0,
   "reduced_motion": false,
+  "text_shadow": true,
   "colors": {
     "bg": "#...", "page": "#...", "rail": "#...", "panel": "#...", "panel_hi": "#...",
-    "text": "#...", "muted": "#...", "faint": "#...", "accent": "#...",
-    "dither": "#...", "wash": "#...", "ok": "#...", "warn": "#...", "err": "#..."
+    "border": "#...", "border_soft": "#...", "text": "#...", "muted": "#...",
+    "faint": "#...", "accent": "#...", "accent_text": "#...", "switch_on": "#...",
+    "on_knob": "#...", "hover": "#...", "press": "#...", "track": "#...",
+    "knob": "#...", "fill_neutral": "#...", "dither": "#...", "wash": "#...",
+    "ink": "#...", "ok": "#...", "warn": "#...", "err": "#..."
   }
 }
 ```
 
 Colours are `#rrggbbaa` in CLI JSON; the Omarchy plugin converts them to QML strings.
-`theme` is one of `system`, `dark`, `light`, `omarchy`; `theme_pack` is empty for
-Default or the id of an extra theme (for example `dracula` or `nightowl`).
+`theme` is one of `system`, `dark`, `light`, `omarchy`; `theme_pack` is `vercel`
+on first run, empty for Default, or the id of an extra theme (for example `dracula` or
+`nightowl`). `dither` and `wash` are the deep and light accent tones used for the
+workspace's pixelated cube mosaic. `text_shadow` mirrors the Text shadow setting.
 
 ## Environment and files
 

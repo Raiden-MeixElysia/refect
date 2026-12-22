@@ -20,6 +20,7 @@ use refect_audio::system::{self, AppStream, OutputDevice};
 use refect_audio::{Handle, Status, SINK_NAME, SPECTRUM_BARS};
 use refect_dsp::{response, Band, BandKind, Preset};
 use rune::{AppSpec, FileDialogOptions, FileDialogResult, TextEdit, Tx};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
@@ -78,8 +79,47 @@ struct NewBackup {
     from: Workspace,
 }
 
+/// Spring state for the window's responsive layout: the real viewport width is the target,
+/// shown glides to it so scale and breakpoint changes feel animated instead of snapping.
+#[derive(Clone, Copy, Debug)]
+pub struct ResizeAnim {
+    pub target: f32,
+    pub shown: f32,
+    pub vel: f32,
+    pub last_t: f64,
+    pub measured: bool,
+}
+
+impl Default for ResizeAnim {
+    fn default() -> Self {
+        Self { target: 1120.0, shown: 1120.0, vel: 0.0, last_t: 0.0, measured: false }
+    }
+}
+
+/// Spring state for the preset sidebar's open/close width. The real target is the full
+/// sidebar width or zero; `shown` glides between them so the pane and the main workspace
+/// resize together instead of snapping.
+#[derive(Clone, Copy, Debug)]
+pub struct SidebarAnim {
+    pub target: f32,
+    pub shown: f32,
+    pub vel: f32,
+    pub last_t: f64,
+    pub measured: bool,
+}
+
+impl Default for SidebarAnim {
+    fn default() -> Self {
+        Self { target: 0.0, shown: 0.0, vel: 0.0, last_t: 0.0, measured: false }
+    }
+}
+
 pub struct Refect {
     engine: Option<Handle>,
+    /// Animated window width for responsive scale and narrow/title breakpoints.
+    pub resize: Cell<ResizeAnim>,
+    /// Animated width of the preset sidebar (full width when open, zero when closed).
+    pub sidebar: Cell<SidebarAnim>,
     pub entries: Vec<Entry>,
     /// Index into `entries` of the preset the working copy came from; None after an edit-less rescan.
     pub current: Option<usize>,
@@ -155,6 +195,10 @@ pub struct Refect {
     pub sidebar_open: bool,
     /// Wide-window sidebar visibility, persisted in settings.json.
     pub sidebar_pinned: bool,
+    /// Soft blurred shadow behind text; off for a flatter, shadow-free read.
+    pub text_shadow: bool,
+    /// Glide the preset sidebar open/closed instead of snapping it.
+    pub sidebar_animation: bool,
     pub show_title_menu: bool,
     /// Last plugin sync signature written to the state file.
     pub last_publish: String,
@@ -186,6 +230,8 @@ impl Refect {
         let current = None;
         let mut s = Refect {
             engine: None,
+            resize: Cell::new(ResizeAnim::default()),
+            sidebar: Cell::new(SidebarAnim::default()),
             entries,
             current,
             selected: default_selected(&preset),
@@ -209,7 +255,7 @@ impl Refect {
             return_to: Workspace::Eq,
             settings_tab: SettingsTab::Audio,
             theme_mode: ThemeMode::System,
-            theme_pack: String::new(),
+            theme_pack: "vercel".into(),
             show_theme_menu: false,
             theme_query: TextEdit::new(""),
             accent: Accent::Amber,
@@ -235,6 +281,8 @@ impl Refect {
             catalog_query: TextEdit::new(""),
             sidebar_open: false,
             sidebar_pinned: true,
+            text_shadow: true,
+            sidebar_animation: true,
             show_title_menu: false,
             last_publish: String::new(),
             auto_output: true,
@@ -473,13 +521,13 @@ impl Refect {
             self.save_prefs();
         }
         self.show_title_menu = false;
-        tx.instant();
+        tx.animated();
     }
 
     pub fn close_sidebar(&mut self, tx: &mut Tx) {
         if self.sidebar_open {
             self.sidebar_open = false;
-            tx.instant();
+            tx.animated();
         }
     }
 
@@ -995,6 +1043,14 @@ impl Refect {
         tx.instant();
     }
 
+    pub fn set_text_shadow(&mut self, on: bool, tx: &mut Tx) {
+        self.change_look(tx, |s| s.text_shadow = on);
+    }
+
+    pub fn set_sidebar_animation(&mut self, on: bool, tx: &mut Tx) {
+        self.change_look(tx, |s| s.sidebar_animation = on);
+    }
+
     pub fn toggle_theme_menu(&mut self, tx: &mut Tx) {
         if self.theme_mode == ThemeMode::Omarchy {
             return;
@@ -1048,6 +1104,8 @@ impl Refect {
         self.preset_compact = p.preset_compact;
         self.installed = p.installed;
         self.sidebar_pinned = p.sidebar_pinned;
+        self.text_shadow = p.text_shadow;
+        self.sidebar_animation = p.sidebar_animation;
         self.installed.retain(|name| {
             self.entries.iter().any(|e| e.group == Group::AutoEq && &e.preset.name == name)
         });
@@ -1079,6 +1137,8 @@ impl Refect {
                 preset_compact: self.preset_compact,
                 installed: self.installed.clone(),
                 sidebar_pinned: self.sidebar_pinned,
+                text_shadow: self.text_shadow,
+                sidebar_animation: self.sidebar_animation,
             });
         }
     }
@@ -1273,6 +1333,8 @@ impl Refect {
             s.text_size = d.text_size;
             s.user_scale = d.user_scale;
             s.corner = d.corner;
+            s.text_shadow = d.text_shadow;
+            s.sidebar_animation = d.sidebar_animation;
             s.show_grid = d.show_grid;
             s.show_preamp = d.show_preamp;
             s.fill_curve = d.fill_curve;
@@ -1416,7 +1478,7 @@ fn publish_status(s: &mut Refect) {
 /// Blocking PulseAudio/PipeWire work runs on the background sync worker; `poll` only drains
 /// its latest snapshot so a stalled `pactl` can never hold up a frame.
 fn poll(s: &mut Refect, t: f64, tx: &mut Tx) -> bool {
-    let mut changed = ctl::serve(s, tx);
+    let mut changed = view::step_resize(s, t, tx) | view::step_sidebar(s, t, tx) | ctl::serve(s, tx);
     // A drawer or overflow menu belongs to the narrow layout only. Close it when the
     // window grows so it does not reappear later as a stale open panel.
     if s.sidebar_open && crate::view::is_wide_measured() {
@@ -1912,6 +1974,18 @@ mod tests {
         rt.state.entries.iter().position(|e| e.preset.name == name).unwrap_or_else(|| panic!("no preset {name}"))
     }
 
+    /// Test stand-in for the app's poll loop: the headless Runtime has no poll callback, so
+    /// advance the resize and sidebar springs at virtual clock time `now` before the frame.
+    fn pump(rt: &mut Runtime<Refect>, now: &mut f64, dt: f64) {
+        *now += dt;
+        let t = *now;
+        rt.update(|s, tx| {
+            view::step_resize(s, t, tx);
+            view::step_sidebar(s, t, tx);
+        });
+        rt.frame(dt);
+    }
+
     #[test]
     fn the_layout_has_every_region_and_starts_from_the_flat_equalizer() {
         let rt = app();
@@ -2323,20 +2397,31 @@ mod tests {
             "setting-theme-light",
             "setting-theme-omarchy",
             "setting-theme-picker",
-            "setting-accent-amber",
-            "setting-accent-blue",
-            "setting-accent-teal",
-            "setting-accent-rose",
         ] {
             assert!(rt.find(key).is_some(), "missing {key}");
         }
         assert_eq!(rt.state.theme_mode, ThemeMode::System);
-        assert!(rt.state.theme_pack.is_empty());
+        assert_eq!(rt.state.theme_pack, "vercel", "Vercel is the first-run theme");
+        assert_eq!(view::appearance_data(&rt.state)["theme_pack_name"], "Vercel");
+        assert!(rt.find("setting-accent-amber").is_none(), "Vercel supplies its own accent");
         assert!(rt.find("theme-menu").is_none(), "theme menu starts closed");
         click(&mut rt, "setting-theme-light");
         assert_eq!(rt.state.theme_mode, ThemeMode::Light);
         click(&mut rt, "setting-theme-dark");
         assert_eq!(rt.state.theme_mode, ThemeMode::Dark);
+        // Default restores the built-in palettes and the accent swatches.
+        click(&mut rt, "setting-theme-picker");
+        assert!(rt.state.show_theme_menu, "picker opens");
+        rt.update(|s, _| s.theme_query = TextEdit::new("default"));
+        rt.frame(0.0);
+        for _ in 0..12 {
+            rt.frame(1.0 / 60.0);
+        }
+        click(&mut rt, "theme-option-default");
+        assert!(rt.state.theme_pack.is_empty());
+        for key in ["setting-accent-amber", "setting-accent-blue", "setting-accent-teal", "setting-accent-rose"] {
+            assert!(rt.find(key).is_some(), "missing {key}");
+        }
         click(&mut rt, "setting-accent-blue");
         assert_eq!(rt.state.accent, Accent::Blue);
         click(&mut rt, "setting-accent-rose");
@@ -2617,6 +2702,14 @@ mod tests {
         click(&mut rt, "setting-font-mono");
         click(&mut rt, "setting-text-size-large");
         click(&mut rt, "setting-corner-round");
+        // Vercel supplies the accent until the built-in Default palette is chosen.
+        click(&mut rt, "setting-theme-picker");
+        rt.update(|s, _| s.theme_query = TextEdit::new("default"));
+        rt.frame(0.0);
+        for _ in 0..12 {
+            rt.frame(1.0 / 60.0);
+        }
+        click(&mut rt, "theme-option-default");
         click(&mut rt, "setting-accent-amber");
         click(&mut rt, "settings-tab-equalizer");
         click(&mut rt, "setting-grid");
@@ -2626,8 +2719,22 @@ mod tests {
         assert_eq!(rt.state.font, UiFont::Sans);
         assert_eq!(rt.state.text_size, TextSize::Default);
         assert_eq!(rt.state.corner, CornerStyle::Default);
+        assert_eq!(rt.state.theme_pack, "vercel", "Reset restores the Vercel first-run theme");
         assert_eq!(rt.state.accent, Accent::default());
+        assert!(rt.find("setting-accent-amber").is_none(), "Vercel supplies its own accent");
         assert!(rt.state.show_grid);
+        // Default in the theme picker restores the built-in palette and accent swatches.
+        click(&mut rt, "setting-theme-picker");
+        rt.update(|s, _| s.theme_query = TextEdit::new("default"));
+        rt.frame(0.0);
+        for _ in 0..12 {
+            rt.frame(1.0 / 60.0);
+        }
+        click(&mut rt, "theme-option-default");
+        assert!(rt.state.theme_pack.is_empty());
+        for key in ["setting-accent-amber", "setting-accent-blue", "setting-accent-teal", "setting-accent-rose"] {
+            assert!(rt.find(key).is_some(), "missing {key}");
+        }
     }
 
     #[test]
@@ -2946,9 +3053,16 @@ mod tests {
         assert!(rt.find("output-next").is_none(), "secondary title actions move into the overflow menu");
         assert!(rt.find("title-reset").is_none());
 
+        let mut now = 0.0;
         click(&mut rt, "sidebar-toggle");
+        for _ in 0..40 {
+            pump(&mut rt, &mut now, 1.0 / 60.0);
+        }
         assert!(rt.find("sidebar").is_some(), "sidebar opens as a drawer on demand");
         click(&mut rt, "sidebar-close");
+        for _ in 0..40 {
+            pump(&mut rt, &mut now, 1.0 / 60.0);
+        }
         assert!(rt.find("sidebar").is_none());
 
         let hd = idx(&rt, "Sennheiser HD 600");
@@ -2962,6 +3076,108 @@ mod tests {
         assert!(rt.find("title-menu-next-output").is_some());
         click(&mut rt, "title-reset");
         assert!(!rt.state.is_modified());
+    }
+
+    #[test]
+    fn sidebar_animation_glides_and_respects_reduced_motion() {
+        let mut rt = app();
+        let mut now = 0.0;
+        let start = rt.presented("sidebar-shell").expect("wide sidebar shell").0[2];
+        assert!((start - 232.0).abs() < 0.5, "wide sidebar starts open: {start}");
+        rt.update(|s, tx| s.toggle_sidebar(tx));
+        pump(&mut rt, &mut now, 1.0 / 60.0);
+        let a = rt.state.sidebar.get().shown;
+        assert!(a > 0.0 && a < start, "closing glides instead of snapping: {a}");
+        pump(&mut rt, &mut now, 1.0 / 60.0);
+        let b = rt.state.sidebar.get().shown;
+        assert!(b > 0.0 && b < a, "closing continues smoothly: {b}");
+        for _ in 0..60 {
+            pump(&mut rt, &mut now, 1.0 / 60.0);
+        }
+        assert!(rt.state.sidebar.get().shown.abs() < 0.05, "sidebar settles closed");
+        assert!(rt.find("sidebar").is_none(), "sidebar leaves the layout once closed");
+        rt.update(|s, tx| s.toggle_sidebar(tx));
+        pump(&mut rt, &mut now, 1.0 / 60.0);
+        let c = rt.state.sidebar.get().shown;
+        assert!(c > 0.0 && c < 232.0, "opening glides too: {c}");
+        for _ in 0..60 {
+            pump(&mut rt, &mut now, 1.0 / 60.0);
+        }
+        let open = rt.state.sidebar.get().shown;
+        assert!((open - 232.0).abs() < 0.05, "sidebar settles open: {open}");
+
+        // Narrow drawer slides open and closed, and disabling animation snaps.
+        let mut nr = app_at(1000.0, 640.0, true);
+        let mut nnow = 0.0;
+        assert!(nr.find("sidebar").is_none());
+        nr.update(|s, tx| s.toggle_sidebar(tx));
+        pump(&mut nr, &mut nnow, 1.0 / 60.0);
+        let d = nr.state.sidebar.get().shown;
+        assert!(d > 0.0 && d < 232.0, "drawer slides in: {d}");
+        nr.update(|s, tx| s.set_sidebar_animation(false, tx));
+        nr.update(|s, tx| s.close_sidebar(tx));
+        pump(&mut nr, &mut nnow, 1.0 / 60.0);
+        assert!(nr.state.sidebar.get().shown.abs() < 0.01, "animation off snaps closed");
+        nr.update(|s, tx| s.set_sidebar_animation(true, tx));
+        nr.set_system_reduced_motion(true);
+        nr.frame(0.0);
+        nr.update(|s, tx| s.toggle_sidebar(tx));
+        pump(&mut nr, &mut nnow, 1.0 / 60.0);
+        assert!((nr.state.sidebar.get().shown - 232.0).abs() < 0.01, "reduced motion snaps open");
+    }
+
+    #[test]
+    fn resize_spring_glides_layout_and_reduced_motion_snaps() {
+        let mut rt = app_at(1200.0, 740.0, true);
+        let mut now = 0.0;
+        let r = rt.state.resize.get();
+        assert!(r.measured && (r.shown - 1200.0).abs() < 0.1, "{r:?}");
+        assert!(rt.find("sidebar").is_some());
+        assert!(rt.find("title-menu-toggle").is_none());
+
+        // Shrinking across the narrow breakpoint switches to the compact layout immediately,
+        // while the responsive scale spring glides down toward the new width.
+        rt.set_viewport((1000.0, 740.0), 1.0);
+        for _ in 0..3 {
+            pump(&mut rt, &mut now, 1.0 / 60.0);
+        }
+        let shrunk = rt.state.resize.get();
+        assert!((shrunk.target - 1000.0).abs() < 0.1, "{shrunk:?}");
+        assert!(shrunk.shown < 1200.0 && shrunk.shown > 1000.0, "scale still gliding: {shrunk:?}");
+        assert!(rt.find("title-menu-toggle").is_some(), "narrow breakpoint applies during the shrink");
+        for _ in 0..60 {
+            pump(&mut rt, &mut now, 1.0 / 60.0);
+        }
+        let settled = rt.state.resize.get();
+        assert!((settled.shown - 1000.0).abs() < 0.05, "{settled:?}");
+        assert!(rt.find("sidebar").is_none(), "sidebar finishes collapsing");
+
+        // Growing animates the scale and the wide breakpoint/sidebar back in.
+        rt.set_viewport((1200.0, 740.0), 1.0);
+        let mut saw_mid = false;
+        for _ in 0..60 {
+            pump(&mut rt, &mut now, 1.0 / 60.0);
+            let shown = rt.state.resize.get().shown;
+            if shown > 1001.0 && shown < 1199.0 {
+                saw_mid = true;
+            }
+        }
+        assert!(saw_mid, "responsive scale glides through intermediate widths");
+        let grown = rt.state.resize.get();
+        assert!((grown.shown - 1200.0).abs() < 0.05, "{grown:?}");
+        assert!(rt.find("sidebar").is_some(), "sidebar returns in the wide layout");
+        assert!(rt.find("title-menu-toggle").is_none());
+
+        // Reduced motion jumps directly to the new width and breakpoint.
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.0);
+        rt.set_viewport((1000.0, 740.0), 1.0);
+        for _ in 0..3 {
+            pump(&mut rt, &mut now, 1.0 / 60.0);
+        }
+        let jumped = rt.state.resize.get();
+        assert!((jumped.shown - 1000.0).abs() < 0.05, "reduced motion snaps: {jumped:?}");
+        assert!(rt.find("title-menu-toggle").is_some());
     }
 
     #[test]

@@ -2753,7 +2753,7 @@ dependencies = [
 
 [[package]]
 name = "refect"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "refect-audio",
  "refect-dsp",
@@ -2766,7 +2766,7 @@ dependencies = [
 
 [[package]]
 name = "refect-audio"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "pipewire",
  "refect-dsp",
@@ -2775,7 +2775,7 @@ dependencies = [
 
 [[package]]
 name = "refect-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "refect-dsp",
  "serde_json",
@@ -2783,7 +2783,7 @@ dependencies = [
 
 [[package]]
 name = "refect-dsp"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",

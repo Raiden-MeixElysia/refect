@@ -8,7 +8,7 @@ Use this file when continuing the project in another AI coding session. Read it 
 - Remote: `https://github.com/wixisse/refect.git`
 - Branch: `main`
 - HEAD at handoff start: `92c216c Improve preset library browsing`; current source has subsequent local handoff/updater edits that may not yet be committed.
-- Workspace version: `0.1.1`, Rust edition 2024.
+- Workspace version: `0.1.2`, Rust edition 2024.
 - Build entry point: `cargo build --release --offline`
 - Menu launcher: `~/.local/share/applications/refect.desktop`, `Exec=/home/othmane-wadi/Projects/refect/target/release/refect`
 - In-app updater source is in `app/src/updates.rs`; release assets currently target Linux x86_64 and aarch64.
@@ -30,7 +30,7 @@ The implementation uses GitHub's latest-release API, checks that the asset URL b
 
 Relevant implementation files: `app/src/updates.rs`, `app/src/main.rs`, `app/src/view.rs`, `app/Cargo.toml`, `Cargo.toml`, `.github/workflows/release.yml`, `docs/UPDATES.md`, README and docs index. About uses `env!("CARGO_PKG_VERSION")`.
 
-Remaining first-release step: push source, then tag `v0.1.1` so Actions creates the first release assets. Verify Actions and the Release before declaring this live. Until that first release exists, the app's update request has no published asset and can show a GitHub check error. The source is set to 0.1.1 so existing 0.1.0 installs can detect it.
+The `v0.1.1` workflow failed on both architectures because CI lacked `libxkbcommon-dev`. That dependency has been added and source version bumped to 0.1.2. Commit/push the fix, then tag `v0.1.2` so Actions creates the first release assets. Verify Actions and the Release before declaring this live. Until the first release exists, the app's update check can report that no release is available. Source version 0.1.2 lets 0.1.0/0.1.1 installs detect it.
 
 ## Features and state already completed
 
@@ -39,9 +39,9 @@ Remaining first-release step: push source, then tag `v0.1.1` so Actions creates 
 3. Optional Omarchy bar plugin, theme integration, preset selection.
 4. OPRA online preset export: 12,594 profile files, index with 6,230 products, creator/details metadata, individual downloads. Catalog files are in `catalog/opra/`; generator is `scripts/import_opra.py`.
 5. Preset library now says “N installed” and reveals online results in batches of 100 via **Load 100 more**. Search matches across product, vendor, creator, details.
-6. Jekyll documentation source in `docs/`, deployed by `.github/workflows/docs.yml` to expected URL `https://wixisse.github.io/refect/`.
-7. README intro rewritten. Workspace version 0.1.1, release workflow and updater UI/backend added.
-8. Rebuild into `target/release/refect` after all patches; this is the desktop launcher path. Avoid confusing it with `/tmp/refect-target`.
+6. Jekyll docs source in `docs/` is successfully deployed by `.github/workflows/docs.yml` to `https://wixisse.github.io/refect/`; Pages is enabled for workflow publishing.
+7. README intro rewritten. Workspace version 0.1.2, release workflow and updater UI/backend added.
+8. Rebuild into `target/release/refect` after the latest version bump; this is the desktop launcher path. Avoid confusing it with `/tmp/refect-target`.
 
 ## Relevant repo map
 
@@ -74,4 +74,4 @@ Remaining first-release step: push source, then tag `v0.1.1` so Actions creates 
 - Specified preset install/remove/edit should be simple; asked for an Advanced section during preset creation.
 - Earlier commits added the online catalog, docs site source, and simple/advanced preset creation. The library was improved to remove “x of y installed” and progressively load more entries.
 - Most recent change pushed in `92c216c`.
-- Latest user request: create these handoffs first, rewrite README intro without mentioning EasyEffects, and add a visible GitHub-based in-app updater, with an ambition for all future platforms. Handoffs, intro, Linux updater, release CI and docs are edited; verify build, commit/push, then tag/release.
+- Latest user request: create these handoffs first, rewrite README intro without mentioning EasyEffects, and add a visible GitHub-based in-app updater, with an ambition for all future platforms. Pages are now enabled and the docs deployment succeeded. The first release failed for missing `libxkbcommon-dev`; the workflow fix is pending, followed by a `v0.1.2` release attempt.

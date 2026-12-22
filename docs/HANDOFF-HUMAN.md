@@ -35,7 +35,7 @@ The README opening has now been rewritten in direct, neutral language, with opti
 - Most recent library and docs changes were pushed in commit `92c216c`.
 - The latest app was rebuilt at the exact path used by this machine’s desktop launcher: `target/release/refect`.
 - The README introduction now describes Refect without a product comparison.
-- The app version is now `0.1.1`. `.github/workflows/release.yml` builds Linux x86_64 and aarch64 binaries and publishes a GitHub Release when a `v*` tag is pushed.
+- The app source version is now `0.1.2`. `.github/workflows/release.yml` builds Linux x86_64 and aarch64 binaries and publishes a GitHub Release when a `v*` tag is pushed. The first `v0.1.1` attempt failed because CI lacked `libxkbcommon-dev`; this is now included.
 - Update checks use the GitHub latest-release endpoint, are cached for six hours, and verify the published asset's SHA-256 digest before replacing the running executable's path. Quit and reopen to run the new binary.
 
 The OPRA export retains creator/details/source/license provenance in repository profile files. OPRA's source data is published under CC BY-SA 4.0; respect attribution and share-alike terms when updating the catalog.
@@ -73,7 +73,7 @@ The current agent environment has no GPU adapter, so GUI screenshots could not b
 
 ## Documentation site
 
-Expected site URL: <https://wixisse.github.io/refect/>. GitHub Pages is configured in the repository workflow, but deployment status was not verified from this environment. The user wants a working link, so verify the Actions run and Pages settings if the site is unavailable. GitHub Pages source should be **GitHub Actions**.
+Live site: <https://wixisse.github.io/refect/>. GitHub Pages was enabled with workflow publishing and the documentation workflow rerun succeeded. Subsequent documentation pushes trigger the same workflow.
 
 ## Updater request: implementation considerations
 
@@ -87,7 +87,7 @@ Before implementing, determine a release contract:
 4. Windows/macOS still need their own audio backend, signing, packaging and updater path. Only offer a matching published asset.
 5. Keep release notes and manual recovery instructions visible; update failure must not interrupt audio or remove the current binary.
 
-The first release has not been published yet. After the update feature is pushed, push tag `v0.1.1` to build and publish the first Linux assets. Until then, the updater has no release asset to offer. The current source already reports version `0.1.1`, so older `0.1.0` installs will see that first release when it is available.
+The first release has not been published yet. The `v0.1.1` workflow failed because CI lacked `libxkbcommon-dev`. The dependency is now added, and source version `0.1.2` should be tagged and built as the first Linux release. Until that succeeds, the updater has no release asset to offer. Existing `0.1.0` and `0.1.1` installs will see the `0.1.2` release.
 
 Do not use “pull a binary directly from GitHub main” as an update mechanism. Releases need a stable versioned artifact, integrity checks, and rollback/failure handling. First ship Linux updates; keep the update-check and UI interface platform-neutral so other platforms can implement their installers later.
 

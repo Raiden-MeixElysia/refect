@@ -1,6 +1,6 @@
 # Refect
 
-A standalone 10-band parametric equalizer for Linux, built with [Rune](https://github.com/anomalyco/rune) and a PipeWire audio engine. Refect pairs an EasyEffects-style workflow with a compact native window, live Omarchy theming, bundled AutoEQ presets, per-output autoload profiles, and a matching Omarchy bar plugin.
+Refect is a desktop equalizer for shaping system audio with a 10-band parametric editor, live output routing, and a searchable library of downloadable presets. It includes a command-line interface and works with Omarchy through optional panel and live-theme integration.
 
 ![Refect equalizer](docs/images/eq.png)
 
@@ -18,6 +18,7 @@ A standalone 10-band parametric equalizer for Linux, built with [Rune](https://g
 - Omarchy bar plugin with quick preset switching, bypass, auto preamp, output selection, auto output, and autoload controls
 - `refect-cli` for scripting and IPC control of the running app, plus offline preset editing
 - Simple preset creation with an Advanced section for the graph and exact filter controls
+- GitHub release checks with an integrity-verified Linux in-app update flow and tray indicator
 - Single running instance and one tray icon
 
 | Response curve | Extra theme picker |
@@ -97,8 +98,9 @@ See [docs/CLI.md](docs/CLI.md) for the full command list and JSON formats.
 The full manual is a GitHub Pages site built from `docs/`: **[Refect Documentation](https://wixisse.github.io/refect/)**. The docs workflow deploys updates from `main`.
 
 - [Preset guide](docs/PRESETS.md) — browse, install, create, edit and remove presets
-- [JSON guide](docs/JSON.md) — Refect, EasyEffects, AutoEQ, settings and status data
+- [JSON guide](docs/JSON.md) — preset formats, settings and runtime status data
 - [Build guide](docs/BUILDING.md) — build and install Refect
+- [App updates](docs/UPDATES.md) — GitHub release checks, update verification and supported platforms
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — app structure, audio engine, IPC, status mirror, presets, layout and motion
 - [docs/THEMES.md](docs/THEMES.md) — color schemes, extra themes, picker behavior and shared appearance data
 - [docs/CLI.md](docs/CLI.md) — `refect-cli` commands, offline presets, appearance JSON and file locations

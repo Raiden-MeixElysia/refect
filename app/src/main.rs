@@ -10,6 +10,7 @@ mod icons;
 mod prefs;
 mod presets;
 mod theme_data;
+mod updates;
 mod view;
 
 use prefs::{
@@ -215,6 +216,9 @@ pub struct Refect {
     online_catalog_rx: Option<std::sync::mpsc::Receiver<Result<Vec<OnlineCatalogEntry>, String>>>,
     online_download_rx: Option<std::sync::mpsc::Receiver<Result<Preset, String>>>,
     pub online_download_name: Option<String>,
+    pub(crate) update_state: updates::State,
+    update_check_rx: Option<std::sync::mpsc::Receiver<Result<Option<updates::Release>, String>>>,
+    update_install_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     /// Narrow-window sidebar drawer state and title action overflow menu.
     pub sidebar_open: bool,
     /// Wide-window sidebar visibility, persisted in settings.json.
@@ -355,6 +359,51 @@ fn poll_online_catalog(s: &mut Refect, tx: &mut Tx) -> bool {
     changed
 }
 
+fn poll_updates(s: &mut Refect, tx: &mut Tx) -> bool {
+    use std::sync::mpsc::TryRecvError;
+    let mut changed = false;
+    if let Some(rx) = &s.update_check_rx {
+        match rx.try_recv() {
+            Ok(result) => {
+                s.update_check_rx = None;
+                if let Ok(release) = &result { updates::cache_success(release); }
+                s.update_state = match result {
+                    Ok(Some(release)) => updates::State::Available(release),
+                    Ok(None) => updates::State::Current,
+                    Err(error) => updates::State::Error(error),
+                };
+                changed = true;
+            }
+            Err(TryRecvError::Empty) => tx.wake_after(Duration::from_millis(180)),
+            Err(TryRecvError::Disconnected) => {
+                s.update_check_rx = None;
+                s.update_state = updates::State::Error("update check worker stopped".into());
+                changed = true;
+            }
+        }
+    }
+    if let Some(rx) = &s.update_install_rx {
+        match rx.try_recv() {
+            Ok(result) => {
+                s.update_install_rx = None;
+                s.update_state = match result {
+                    Ok(version) => updates::State::Installed(version),
+                    Err(error) => updates::State::Error(error),
+                };
+                changed = true;
+            }
+            Err(TryRecvError::Empty) => tx.wake_after(Duration::from_millis(180)),
+            Err(TryRecvError::Disconnected) => {
+                s.update_install_rx = None;
+                s.update_state = updates::State::Error("update download worker stopped".into());
+                changed = true;
+            }
+        }
+    }
+    if changed { tx.instant(); }
+    changed
+}
+
 impl Refect {
     /// Build the interface state. With `audio`, the engine starts and claims the default sink.
     pub fn new(audio: bool) -> Refect {
@@ -420,6 +469,9 @@ impl Refect {
             online_catalog_rx: None,
             online_download_rx: None,
             online_download_name: None,
+            update_state: updates::State::Idle,
+            update_check_rx: None,
+            update_install_rx: None,
             sidebar_open: false,
             sidebar_pinned: true,
             sidebar_animation: true,
@@ -690,6 +742,39 @@ impl Refect {
 
     pub fn show_more_online_catalog(&mut self) {
         self.online_catalog_limit = self.online_catalog_limit.saturating_add(100);
+    }
+
+    pub fn check_for_updates(&mut self, tx: &mut Tx) {
+        if self.update_check_rx.is_some() || self.update_install_rx.is_some() { return; }
+        self.update_state = updates::State::Checking;
+        let (send, receive) = std::sync::mpsc::channel();
+        self.update_check_rx = Some(receive);
+        std::thread::spawn(move || { let _ = send.send(updates::check()); });
+        tx.instant();
+    }
+
+    fn check_updates_on_start(&mut self) {
+        if let Some(cached) = updates::cached() {
+            self.update_state = cached;
+            return;
+        }
+        self.update_state = updates::State::Checking;
+        let (send, receive) = std::sync::mpsc::channel();
+        self.update_check_rx = Some(receive);
+        std::thread::spawn(move || { let _ = send.send(updates::check()); });
+    }
+
+    pub fn install_available_update(&mut self, tx: &mut Tx) {
+        let updates::State::Available(release) = self.update_state.clone() else { return; };
+        if self.update_install_rx.is_some() { return; }
+        self.update_state = updates::State::Installing(release.version.clone());
+        let (send, receive) = std::sync::mpsc::channel();
+        self.update_install_rx = Some(receive);
+        std::thread::spawn(move || {
+            let result = updates::install(&release).map(|()| release.version);
+            let _ = send.send(result);
+        });
+        tx.instant();
     }
 
     pub(crate) fn download_online_preset(&mut self, row: OnlineCatalogEntry) {
@@ -1661,6 +1746,7 @@ fn init() -> Refect {
         s.load_prefs();
         let output = s.output.clone();
         s.apply_autoload_for(&output);
+        s.check_updates_on_start();
     }
     if snap {
         // Headless snapshots show the bundled AutoEQ presets installed and a running engine.
@@ -1703,6 +1789,7 @@ fn publish_status(s: &mut Refect) {
 /// its latest snapshot so a stalled `pactl` can never hold up a frame.
 fn poll(s: &mut Refect, t: f64, tx: &mut Tx) -> bool {
     let mut changed = view::step_resize(s, t, tx) | view::step_sidebar(s, t, tx) | ctl::serve(s, tx);
+    changed |= poll_updates(s, tx);
     if s.persist && s.view == Workspace::Catalog && !s.online_catalog_loaded {
         s.start_online_catalog();
     }
@@ -2010,30 +2097,53 @@ mod scenes {
 thread_local! {
     /// System tray icon, kept on the UI thread for as long as the app runs.
     static TRAY: std::cell::RefCell<Option<rune::Tray>> = const { std::cell::RefCell::new(None) };
-    static TRAY_STATE: std::cell::RefCell<(String, bool)> = const { std::cell::RefCell::new((String::new(), false)) };
+    static TRAY_HANDLE: std::cell::RefCell<Option<rune::AppHandle<Refect>>> = const { std::cell::RefCell::new(None) };
+    static TRAY_STATE: std::cell::RefCell<(String, bool, String)> = const { std::cell::RefCell::new((String::new(), false, String::new())) };
 }
 
 /// Tray menu: open the window, toggle bypass, or quit Refect.
-fn tray_menu(bypassed: bool) -> Vec<rune::TrayItem> {
-    vec![
+fn tray_menu(bypassed: bool, update: Option<&str>) -> Vec<rune::TrayItem> {
+    let mut items = vec![
         rune::TrayItem::action("open", "Open Refect"),
         rune::TrayItem::action("bypass", if bypassed { "Turn bypass off" } else { "Bypass equalizer" }),
-        rune::TrayItem::Separator,
-        rune::TrayItem::action("quit", "Quit Refect"),
-    ]
+    ];
+    if let Some(version) = update {
+        items.push(rune::TrayItem::Separator);
+        items.push(rune::TrayItem::action("update", format!("Update available · {version}")));
+    }
+    items.push(rune::TrayItem::Separator);
+    items.push(rune::TrayItem::action("quit", "Quit Refect"));
+    items
 }
 
-fn tray_spec(bypassed: bool) -> rune::TraySpec {
+fn tray_spec(bypassed: bool, update: Option<&str>) -> rune::TraySpec {
     const PIXELS: &[u8] = include_bytes!("../assets/icons/refect/refect-tray-32.rgba");
-    let icon = rune::TrayIcon::rgba(32, 32, PIXELS.to_vec());
+    let mut pixels = PIXELS.to_vec();
+    if update.is_some() {
+        // A small amber notification dot in the tray icon mirrors the update action.
+        for y in 22usize..31 {
+            for x in 22usize..31 {
+                let dx = x as isize - 26;
+                let dy = y as isize - 26;
+                if dx * dx + dy * dy <= 16 {
+                    let offset = (y * 32 + x) * 4;
+                    pixels[offset..offset + 4].copy_from_slice(&[255, 116, 62, 255]);
+                }
+            }
+        }
+    }
+    let icon = rune::TrayIcon::rgba(32, 32, pixels);
+    let tooltip = update.map(|version| format!("Refect · Update available: {version}"))
+        .unwrap_or_else(|| "Refect equalizer".into());
     rune::TraySpec::new("refect", "Refect", icon)
-        .tooltip("Refect equalizer")
-        .menu(tray_menu(bypassed))
+        .tooltip(tooltip)
+        .menu(tray_menu(bypassed, update))
 }
 
 /// Install the tray icon; clicks open the window or run the bypass/quit actions.
-fn start_tray(handle: rune::AppHandle<Refect>) -> Result<(), String> {
-    let tray = rune::Tray::new(tray_spec(false), move |event| match event {
+fn replace_tray(handle: rune::AppHandle<Refect>, bypassed: bool, update: Option<String>) -> Result<(), String> {
+    TRAY.with(|tray| { tray.borrow_mut().take(); });
+    let tray = rune::Tray::new(tray_spec(bypassed, update.as_deref()), move |event| match event {
         rune::TrayEvent::Activate { token } => match token {
             Some(token) => handle.activate(token),
             None => handle.open(),
@@ -2043,6 +2153,10 @@ fn start_tray(handle: rune::AppHandle<Refect>) -> Result<(), String> {
             "bypass" => handle.update(|s, tx| {
                 s.toggle_bypass();
                 tx.instant();
+            }),
+            "update" => handle.update(|s, tx| {
+                s.set_view(Workspace::Settings, tx);
+                s.set_settings_tab(SettingsTab::About, tx);
             }),
             "quit" => handle.quit(),
             _ => {}
@@ -2054,32 +2168,49 @@ fn start_tray(handle: rune::AppHandle<Refect>) -> Result<(), String> {
     Ok(())
 }
 
+fn start_tray(handle: rune::AppHandle<Refect>) -> Result<(), String> {
+    TRAY_HANDLE.with(|slot| *slot.borrow_mut() = Some(handle.clone()));
+    replace_tray(handle, false, None)
+}
+
 /// Keep the tray tooltip and bypass menu label in step with the window.
 fn sync_tray(s: &Refect) {
+    let update = s.update_state.available_version().unwrap_or("").to_string();
+    let badge_changed = TRAY_STATE.with(|st| !st.borrow().2.is_empty() != !update.is_empty());
     let changed = TRAY_STATE.with(|st| {
         let mut st = st.borrow_mut();
-        if st.0 == s.preset.name && st.1 == s.bypass {
+        if st.0 == s.preset.name && st.1 == s.bypass && st.2 == update {
             false
         } else {
             st.0 = s.preset.name.clone();
             st.1 = s.bypass;
+            st.2 = update.clone();
             true
         }
     });
     if !changed {
         return;
     }
-    let tooltip = format!(
+    let mut tooltip = format!(
         "Refect — {} ({})",
         s.preset.name,
         if s.bypass { "bypassed" } else { "on" }
     );
-    TRAY.with(|t| {
-        if let Some(tray) = t.borrow().as_ref() {
-            tray.set_tooltip(tooltip);
-            tray.set_menu(tray_menu(s.bypass));
-        }
-    });
+    if !update.is_empty() { tooltip.push_str(&format!(" · Update available: {update}")); }
+    if badge_changed {
+        TRAY_HANDLE.with(|handle| {
+            if let Some(handle) = handle.borrow().as_ref() {
+                let _ = replace_tray(handle.clone(), s.bypass, (!update.is_empty()).then_some(update.clone()));
+            }
+        });
+    } else {
+        TRAY.with(|t| {
+            if let Some(tray) = t.borrow().as_ref() {
+                tray.set_tooltip(tooltip);
+                tray.set_menu(tray_menu(s.bypass, (!update.is_empty()).then_some(update.as_str())));
+            }
+        });
+    }
 }
 
 fn on_key(s: &mut Refect, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {

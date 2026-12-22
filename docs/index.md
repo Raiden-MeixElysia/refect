@@ -15,6 +15,7 @@ The preset library combines local saved presets with an optional online OPRA cat
 ## Get started
 
 - [Install and run Refect](BUILDING.html#install-and-run)
+- [Check for and install app updates](UPDATES.html)
 - [Use the equalizer and preset library](PRESETS.html)
 - [Create, import and edit presets](PRESETS.html#create-a-preset)
 - [Understand preset JSON files](JSON.html)
@@ -29,6 +30,7 @@ The preset library combines local saved presets with an optional online OPRA cat
 | [JSON and file formats](JSON.html) | Refect JSON, EasyEffects JSON, AutoEQ text, settings and status files |
 | [Command line](CLI.html) | Live control, offline preset commands, JSON output and file paths |
 | [Build and install](BUILDING.html) | Linux dependencies, Cargo build, installer, desktop launcher and development |
+| [App updates](UPDATES.html) | GitHub release checks, integrity verification and supported packages |
 | [Architecture](ARCHITECTURE.html) | UI, audio engine, state, IPC and preset storage |
 | [Themes](THEMES.html) | Color schemes, typography, themes and appearance synchronization |
 | [Omarchy plugin](PLUGIN.html) | Plugin controls, installation, status sync and troubleshooting |

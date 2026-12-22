@@ -4336,7 +4336,7 @@ fn settings_rows_panel(s: &Refect, p: Paint) -> El {
         SettingsTab::Appearance => appearance_rows(s, p),
         SettingsTab::Equalizer => equalizer_rows(s, p),
         SettingsTab::Presets => preset_rows(s, p),
-        SettingsTab::About => about_rows(p),
+        SettingsTab::About => about_rows(s, p),
     };
     let mut list = col()
         .key(format!("settings-card-{}", settings_tab_key(s.settings_tab)))
@@ -5215,16 +5215,36 @@ fn preset_rows(s: &Refect, p: Paint) -> Vec<El> {
     ]
 }
 
-fn about_rows(p: Paint) -> Vec<El> {
+fn about_rows(s: &Refect, p: Paint) -> Vec<El> {
     let t = p.c;
+    let update_control = match &s.update_state {
+        crate::updates::State::Available(release) => {
+            let label = format!("Install {}", release.version);
+            setting_button("setting-install-update", &label, p, |s, tx| s.install_available_update(tx))
+        }
+        crate::updates::State::Checking => setting_status("setting-update-status", "Checking…", t.muted, p),
+        crate::updates::State::Installing(_) => setting_status("setting-update-status", "Installing…", t.muted, p),
+        crate::updates::State::Installed(_) => setting_status("setting-update-status", "Restart required", t.ok, p),
+        crate::updates::State::Idle | crate::updates::State::Current | crate::updates::State::Error(_) => {
+            setting_button("setting-check-updates", "Check for updates", p, |s, tx| s.check_for_updates(tx))
+        }
+    };
+    let update_desc = match &s.update_state {
+        crate::updates::State::Available(release) if !release.notes.trim().is_empty() => {
+            let summary = release.notes.lines().find(|line| !line.trim().is_empty()).unwrap_or("").trim();
+            format!("{}. {}", s.update_state.message(), summary)
+        }
+        _ => s.update_state.message(),
+    };
     vec![
         setting_row(
             "version",
             "Refect",
-            "A 10-band parametric equalizer for system audio, built with Rune.",
-            setting_value("setting-version", "0.1.0", t.text),
+            "A desktop equalizer for shaping system audio.",
+            setting_value("setting-version", env!("CARGO_PKG_VERSION"), t.text),
             p,
         ),
+        setting_row("updates", "App updates", &update_desc, update_control, p),
         setting_row(
             "format",
             "Audio format",

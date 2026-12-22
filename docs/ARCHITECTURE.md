@@ -1,7 +1,7 @@
 # Refect architecture
 
-Refect is a standalone 10-band parametric equalizer for Linux. It is not a fork of
-EasyEffects: the audio path is a small PipeWire engine (Rust), and the window is a
+Refect is a standalone 10-band parametric equalizer for Linux. Its audio path is a small
+PipeWire engine (Rust), and the window is a
 [Rune](https://github.com/anomalyco/rune) app written in Rust with immediate-style
 `view(state, cx) -> El` rendering. An optional Omarchy bar plugin (Quickshell/QML)
 talks to the same running app through `refect-cli`.

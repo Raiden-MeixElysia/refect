@@ -5,7 +5,7 @@ members = ["app", "crates/refect-dsp", "crates/refect-audio", "crates/refect-cli
 [workspace.package]
 edition = "2024"
 license = "MIT"
-version = "0.1.0"
+version = "0.1.1"
 
 [workspace.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "59e7c017b968fdcfe289b6bdfc6eaffc09388b11" }

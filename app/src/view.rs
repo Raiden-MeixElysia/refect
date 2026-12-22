@@ -34,8 +34,6 @@ thread_local! {
     static UI_SCALE: Cell<f32> = const { Cell::new(1.0) };
     /// User zoom factor adjusted with Ctrl+Shift++ / Ctrl+Shift+- / Ctrl+Shift+0.
     static USER_SCALE: Cell<f32> = const { Cell::new(1.0) };
-    /// Drop-shadow colour for the current frame's text; transparent disables it.
-    static TEXT_SHADOW: Cell<Color> = const { Cell::new(Color::TRANSPARENT) };
 }
 
 /// Smoothly maps window width to a UI spacing scale factor with a gentle continuous
@@ -64,15 +62,9 @@ fn ico(glyph: &'static rune::Icon, size: f32) -> El {
     rune::icon(glyph, (size * k).round())
 }
 
-/// All interface text goes through here so the selected frame can give it a soft blurred
-/// shadow for legibility over the cube backdrop and translucent panels. The shadow is a broad,
-/// low-alpha copy offset by a pixel; turn it off with the Text shadow setting.
+/// All interface text goes through here; no drop shadow is applied.
 fn text(content: impl Into<String>) -> El {
-    let shadow = TEXT_SHADOW.with(|c| c.get());
-    if shadow.a <= 0.0 {
-        return rune_text(content);
-    }
-    rune_text(content).shadow(0.0, 8.0, shadow)
+    rune_text(content)
 }
 
 /// Below this width the preset sidebar auto-collapses and opens as a drawer on demand.
@@ -576,33 +568,13 @@ fn paint(s: &Refect, cx: &Cx<Refect>) -> Paint {
     Paint::new(dark, c, scale)
 }
 
-/// The darker page behind cards: dark themes get a touch of black so panels and the
-/// mosaic header read as layers instead of one flat sheet.
+/// The darker page behind cards: dark themes get a touch of black so panels read as
+/// layers instead of one flat sheet.
 fn page_bg(dark: bool, c: &Palette) -> Color {
     if dark {
         c.bg.mix(Color::BLACK, 0.25)
     } else {
         c.bg
-    }
-}
-
-/// Deep accent-tinted cube ink for the pixel mosaic: subtle colour, close enough to the
-/// page that foreground text and icons stay dominant.
-fn dither_tone(dark: bool, page: Color, accent: Color) -> Color {
-    if dark {
-        page.mix(accent, 0.13).mix(Color::BLACK, 0.08)
-    } else {
-        page.mix(accent, 0.10).mix(Color::BLACK, 0.015)
-    }
-}
-
-/// Lighter accent tint for cube highlights, carrying the colour across the backdrop
-/// without competing with labels.
-fn dither_wash(dark: bool, page: Color, accent: Color) -> Color {
-    if dark {
-        page.mix(accent, 0.20).mix(Color::WHITE, 0.015)
-    } else {
-        page.mix(accent, 0.06).mix(Color::WHITE, 0.18)
     }
 }
 
@@ -616,15 +588,13 @@ fn qml_color(c: Color) -> String {
     }
 }
 
-/// Palette, corner softness, typography and cube-backdrop tones for the Omarchy bar plugin.
+/// Palette, corner softness and typography for the Omarchy bar plugin.
 pub fn appearance_data(s: &Refect) -> serde_json::Value {
     let system_dark = SYSTEM_DARK.with(|c| c.get());
     let (dark, c) = resolve_palette(s, system_dark);
     // Dark-on-bright or light-on-dark text for the plugin's accent-filled button.
     let ink = if c.accent.luminance() > 0.32 { c.bg.mix(Color::BLACK, 0.65) } else { c.on_knob };
     let page = page_bg(dark, &c);
-    let dither = dither_tone(dark, page, c.accent);
-    let wash = dither_wash(dark, page, c.accent);
     serde_json::json!({
         "dark": dark,
         "theme": s.theme_mode.key(),
@@ -643,7 +613,6 @@ pub fn appearance_data(s: &Refect) -> serde_json::Value {
         "user_scale": s.user_scale,
         "ui_scale": UI_SCALE.with(|c| c.get()),
         "reduced_motion": REDUCED_MOTION.with(|c| c.get()),
-        "text_shadow": s.text_shadow,
         "colors": {
             "bg": qml_color(c.bg),
             "page": qml_color(page),
@@ -667,124 +636,8 @@ pub fn appearance_data(s: &Refect) -> serde_json::Value {
             "ok": qml_color(c.ok),
             "warn": qml_color(c.warn),
             "err": qml_color(c.err),
-            "ink": qml_color(ink),
-            "dither": qml_color(dither),
-            "wash": qml_color(wash)
+            "ink": qml_color(ink)
         }
-    })
-}
-
-thread_local! {
-    /// The workspace's pixelated-cube backdrop, rebuilt only when its colours change.
-    static DITHER_BG: RefCell<Option<(u64, rune::Pixels)>> = const { RefCell::new(None) };
-}
-
-/// Pixelated cube mosaic matching the Omarchy plugin backdrop: a regular grid of small
-/// accent-tinted cubes that dissolves gently into the page.
-fn dither_background(p: &Paint) -> rune::Pixels {
-    let page = page_bg(p.dark, &p.c);
-    let dot = dither_tone(p.dark, page, p.c.accent);
-    let wash = dither_wash(p.dark, page, p.c.accent);
-    let key = {
-        let mut k = 0xcbf29ce484222325u64;
-        for c in [page, dot, wash] {
-            for v in [c.r, c.g, c.b, c.a] {
-                k ^= v.to_bits() as u64;
-                k = k.wrapping_mul(0x100000001b3);
-            }
-        }
-        k
-    };
-    DITHER_BG.with(|cache| {
-        if let Some((cached, px)) = cache.borrow().as_ref() {
-            if *cached == key {
-                return px.clone();
-            }
-        }
-        // Pixelated cube mosaic: a regular grid of small beveled cubes in accent-derived
-        // tones, gently dissolving down the workspace. The grid stays even across the width
-        // (no radial hotspot); only a soft vertical gradient and a faint per-cube shimmer
-        // keep the material alive while staying subordinate to foreground text and icons.
-        const W: u32 = 1600;
-        const H: u32 = 1000;
-        const CELL: u32 = 16;
-        const CUBE: u32 = 10;
-        const PAD: u32 = (CELL - CUBE) / 2;
-        let srgb = |v: f32| -> f32 {
-            let v = v.clamp(0.0, 1.0);
-            let s = if v <= 0.0031308 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
-            s * 255.0
-        };
-        let encode = |c: Color| -> [f32; 3] { [srgb(c.r), srgb(c.g), srgb(c.b)] };
-        let bytes = |rgb: [f32; 3]| -> [u8; 3] {
-            [
-                rgb[0].round().clamp(0.0, 255.0) as u8,
-                rgb[1].round().clamp(0.0, 255.0) as u8,
-                rgb[2].round().clamp(0.0, 255.0) as u8,
-            ]
-        };
-        let page_rgb = encode(page);
-        let body_rgb = encode(dot.mix(wash, 0.45));
-        let lit_rgb = encode(wash.mix(Color::WHITE, if p.dark { 0.03 } else { 0.02 }));
-        let shade_rgb = encode(dot.mix(Color::BLACK, if p.dark { 0.18 } else { 0.12 }));
-        let page_b = bytes(page_rgb);
-        let blend = |face: [f32; 3], w: f32| -> [u8; 3] {
-            let w = w.clamp(0.0, 1.0);
-            bytes([
-                page_rgb[0] + (face[0] - page_rgb[0]) * w,
-                page_rgb[1] + (face[1] - page_rgb[1]) * w,
-                page_rgb[2] + (face[2] - page_rgb[2]) * w,
-            ])
-        };
-        let mut rgba = vec![0u8; (W * H * 4) as usize];
-        for px in rgba.chunks_exact_mut(4) {
-            px.copy_from_slice(&[page_b[0], page_b[1], page_b[2], 255]);
-        }
-        let cols = W.div_ceil(CELL);
-        let rows = H.div_ceil(CELL);
-        let mut set_px = |x: u32, y: u32, c: [u8; 3]| {
-            if x < W && y < H {
-                let i = ((y * W + x) * 4) as usize;
-                rgba[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
-            }
-        };
-        for cy in 0..rows {
-            let ny = (cy as f32 + 0.5) / rows as f32;
-            let fade = (1.0 - ny * 1.06).clamp(0.0, 1.0).powf(1.15);
-            if fade <= 0.004 {
-                continue;
-            }
-            for cx in 0..cols {
-                let nx = (cx as f32 + 0.5) / cols as f32;
-                let center = 1.0 - (2.0 * nx - 1.0).abs();
-                // Subtle deterministic shimmer per cube keeps the grid from looking stamped.
-                let hash = cx.wrapping_mul(374761393) ^ cy.wrapping_mul(668265263);
-                let shimmer = 0.92 + (((hash >> 11) & 0xff) as f32 / 255.0) * 0.08;
-                let strength = if p.dark { 0.42 } else { 0.52 };
-                let w = (fade * strength * (0.88 + 0.12 * center) * shimmer).clamp(0.0, 0.70);
-                let body_c = blend(body_rgb, w * 0.94);
-                let lit_c = blend(lit_rgb, w);
-                let shade_c = blend(shade_rgb, w * 0.90);
-                let x0 = cx * CELL + PAD;
-                let y0 = cy * CELL + PAD;
-                for fy in 0..CUBE {
-                    for fx in 0..CUBE {
-                        let c = if fx < 2 || fy < 2 {
-                            lit_c
-                        } else if fx >= CUBE - 2 || fy >= CUBE - 2 {
-                            shade_c
-                        } else {
-                            body_c
-                        };
-                        set_px(x0 + fx, y0 + fy, c);
-                    }
-                }
-            }
-        }
-        let pixels = rune::Pixels::new();
-        pixels.set(W, H, rgba);
-        *cache.borrow_mut() = Some((key, pixels.clone()));
-        pixels
     })
 }
 
@@ -829,17 +682,7 @@ pub fn view(s: &Refect, cx: &mut Cx<Refect>) -> El {
     USER_SCALE.with(|c| c.set(zoom));
     UI_SCALE.with(|c| c.set(window_scale(smoothed) * zoom));
     let p = paint(s, cx);
-    // Text shadow is applied only to the main workspace text over the cube backdrop;
-    // chrome, sidebar rows and the settings/preferences screens stay crisp without it.
-    let shadow = if s.text_shadow {
-        if p.dark { Color::BLACK.alpha(0.30) } else { Color::BLACK.alpha(0.15) }
-    } else {
-        Color::TRANSPARENT
-    };
-    TEXT_SHADOW.with(|c| c.set(Color::TRANSPARENT));
-    // The cube backdrop belongs to the workspace/settings surface only; the dock and
-    // the translucent preset sidebar sit on the plain page colour so the dot pattern never
-    // shows through the preset list.
+    // The dock and preset sidebar sit on the plain page colour.
     let mut window = row()
         .key("window")
         .w_full()
@@ -875,7 +718,6 @@ pub fn view(s: &Refect, cx: &mut Cx<Refect>) -> El {
             )
             .child(hair("side-hair", p));
     }
-    TEXT_SHADOW.with(|c| c.set(shadow));
     window = window.child(main_pane(s, cx, p));
     window
 }
@@ -1217,44 +1059,14 @@ fn sidebar(s: &Refect, p: Paint) -> El {
         filter_bar
     };
 
-    // Translucent, shadowy surface over the plain page (never over the workspace mosaic), so
-    // list text stays crisp while a vertical shade deepens the edges like a soft inner shadow.
-    let side_fill = if p.dark {
-        page_bg(p.dark, &p.c)
-            .mix(t.rail, 0.36)
-            .mix(t.accent, 0.04)
-            .alpha(0.78)
-    } else {
-        page_bg(p.dark, &p.c)
-            .mix(t.rail, 0.22)
-            .mix(t.accent, 0.02)
-            .alpha(0.86)
-    };
-    let edge_shade = Color::BLACK.alpha(if p.dark { 0.22 } else { 0.05 });
+    // Keep the preset list on the same plain surface as the main window.
     let mut side = col()
         .key("sidebar")
         .w(sc(SIDEBAR_W))
         .h_full()
         .motion(motion::INSTANT)
         .transition(Transition::none())
-        .fill(side_fill)
-        .linear_gradient(
-            std::f32::consts::PI,
-            [
-                (0.0, edge_shade),
-                (0.26, Color::TRANSPARENT),
-                (0.70, Color::TRANSPARENT),
-                (1.0, edge_shade),
-            ],
-        )
-        .box_shadow(Shadow {
-            x: 16.0,
-            y: 0.0,
-            blur: 40.0,
-            spread: 0.0,
-            color: Color::BLACK.alpha(if p.dark { 0.62 } else { 0.20 }),
-            inset: false,
-        })
+        .fill(page_bg(p.dark, &p.c))
         .raise()
         .child(search)
         .child(filter_bar);
@@ -1722,7 +1534,6 @@ fn main_pane(s: &Refect, cx: &mut Cx<Refect>, p: Paint) -> El {
         .min_w(0.0)
         .min_h(0.0)
         .h_full()
-        .pixels(&dither_background(&p))
         .padding(sc(16.0))
         .gap(sc(10.0))
         .motion(rune::Spring::NONE)
@@ -4012,7 +3823,6 @@ fn settings_pane(s: &Refect, p: Paint) -> El {
         .min_w(0.0)
         .h_full()
         .fill(page_bg(p.dark, &p.c).alpha(0.74))
-        .pixels(&dither_background(&p))
         .items_center()
         .motion(motion::GLIDE)
         .transition(Transition::offset(10.0, 0.0).combined(Transition::opacity()))
@@ -4449,15 +4259,6 @@ fn appearance_rows(s: &Refect, p: Paint) -> Vec<El> {
             "Corner radius",
             "Soften or sharpen cards, buttons, fields and switches. Switch knobs turn fully round with Round.",
             corner_control(s, p),
-            p,
-        ),
-        setting_row(
-            "text-shadow",
-            "Text shadow",
-            "Add a soft blurred shadow behind text so it stays legible over the backdrop and panels.",
-            switch("setting-text-shadow", "Text shadow", s.text_shadow, p, |s, tx| {
-                s.set_text_shadow(!s.text_shadow, tx)
-            }),
             p,
         ),
         setting_row(

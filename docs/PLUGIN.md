@@ -43,19 +43,17 @@ omarchy agent look plugin plugins/othmane.refect --out plugin-preview.png
   `settings.json` and the Omarchy theme file so appearance changes sync without a full
   resync.
 - **Appearance**: `status.appearance` carries the resolved palette, corner factor,
-  font, text scale, reduced-motion flag, text-shadow toggle and selected extra theme, so
-  the popup matches the app in every color scheme (System, Dark, Light, Omarchy) and
-  extra theme. When the app is offline, the popup falls back to a dark Vercel-style
-  palette.
+  font, text scale, reduced-motion flag and selected extra theme, so the popup matches
+  the app in every color scheme (System, Dark, Light, Omarchy) and extra theme. When the
+  app is offline, the popup falls back to a dark Vercel-style palette.
 - **Settings and theme changes**: the widget also watches
   `~/.config/refect/settings.json` and
   `~/.local/state/omarchy/current/theme/colors.toml` and refreshes status when they
   change.
-- **Compact look**: the popup carries the same pixelated cube mosaic behind its header,
-  thin icon buttons, borderless icon pills with soft shadow rather than outlines, and the
-  app's rounded corners and font choices. Its weak blurred glyph shadow follows the app's
-  **Text shadow** setting and is limited to the header text. A compact layout keeps the
-  popup short; lists scroll when needed.
+- **Compact look**: the popup uses a plain header surface, thin icon
+  buttons, borderless icon pills with soft shadow rather than outlines, and the app's
+  rounded corners and font choices. Text is crisp without a shadow. A compact layout keeps
+  the popup short; lists scroll when needed.
 
 ## Controls
 

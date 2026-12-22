@@ -11,7 +11,7 @@ talks to the same running app through `refect-cli`.
 | Path | Role |
 | --- | --- |
 | `app/src/main.rs` | `Refect` state, actions, background audio sync, poll loop, status publishing, tray, scenes, tests |
-| `app/src/view.rs` | All UI: palette resolution, pixelated cube backdrop, dock, sidebar, EQ workspace, catalog, settings, theme picker |
+| `app/src/view.rs` | All UI: palette resolution, dock, sidebar, EQ workspace, catalog, settings, theme picker |
 | `app/src/ctl.rs` | Unix-socket IPC server (`serve`), `status_data`, command handling |
 | `app/src/prefs.rs` | `settings.json` persistence, `ThemeMode` / `Accent` / font / text size / corner enums, Omarchy theme loader |
 | `app/src/presets.rs` | Bundled AutoEQ + saved JSON preset loading and saving |
@@ -127,17 +127,10 @@ See [CLI.md](CLI.md) for the full command list.
   row displays `From <theme>` with the theme's accent swatch. Omarchy derives the accent
   from the theme.
 - **Shared appearance**: `appearance_data` emits resolved colors, corner factor, font,
-  text scale, reduced-motion flag, text-shadow toggle and theme pack id/name. The plugin
-  receives the same appearance through status, so both windows always match.
-- **Painting**: the workspace paints a cached pixelated cube mosaic derived from page,
-  accent and light/dark tone — a regular grid of small beveled cubes fading down the
-  height, even across the width and subordinate to foreground content. The sidebar is a
-  clean translucent surface with a vertical edge shade and soft shadow; the texture never
-  shows through preset rows, and the dock stays plain. The palette and mosaic are memoized
-  in `view.rs` and derived purely from state.
-- **Text shadow**: a weak, blurred, centered glyph shadow is applied only to the main
-  workspace text over the cube backdrop. Settings, chrome, sidebar rows and dock stay
-  crisp; the `text_shadow` preference controls it and is mirrored to the plugin.
+  text scale, reduced-motion flag and theme pack id/name. The plugin receives the same
+  appearance through status, so both windows always match.
+- **Painting**: the workspace, settings and sidebar use plain theme surfaces. Text is
+  drawn crisp with no drop shadow.
 
 Implementation details and the theme list are in [THEMES.md](THEMES.md).
 
@@ -165,8 +158,8 @@ Implementation details and the theme list are in [THEMES.md](THEMES.md).
 `plugins/othmane.refect` is a Quickshell bar widget (`Panel`) plus a popup drawn in
 `Body.qml`. It reads status via `refect-cli --json` on open and mirrors the app's
 atomic status file while open; settings and Omarchy theme files are watched to trigger
-refreshes. It shares the app's palette, corner softness, font, text scale, cube-mosaic
-tones, text-shadow toggle and reduced motion. See [PLUGIN.md](PLUGIN.md).
+refreshes. It shares the app's palette, corner softness, font, text scale and reduced
+motion. See [PLUGIN.md](PLUGIN.md).
 
 ## Install layout
 

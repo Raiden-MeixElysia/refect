@@ -17,7 +17,7 @@ Changing an extra theme never changes the color scheme and vice versa.
 | `System` | Follow the desktop's light/dark preference (read from the desktop settings portal). The selected extra theme (Vercel on first run) supplies its palette; Default uses the built-in palette and your accent. |
 | `Dark` | Always the dark palette. |
 | `Light` | Always the light palette. |
-| `Omarchy` | Follow the theme Omarchy currently has selected, live. The app re-reads `~/.local/state/omarchy/current/theme/colors.toml` every second and whenever settings change. Accent, surfaces, status colors and the plugin all follow it. If the theme file is missing mid-update, the app keeps a built-in dark palette briefly rather than flashing light. |
+| `Omarchy` | Follow the theme Omarchy currently has selected, live. The app checks `~/.local/state/omarchy/current/theme/colors.toml` every 750 ms and whenever settings change, reparsing only when the theme files change. Accent, surfaces, status colors and the plugin all follow it. If the theme file is missing mid-update, the app keeps a built-in dark palette briefly rather than flashing light. |
 
 Omarchy mode hides the extra theme row and the accent swatches; the theme's own accent is
 used. `System` in a light desktop is intentionally light; pick `Dark` or `Omarchy`
@@ -88,9 +88,8 @@ This mirrors the compact theme pickers of code editors and makes themes easy to 
 
 An extra theme replaces all roles used by the window and the plugin: page/card/raised
 surfaces, rail, text/muted/faint, borders, hover/press/track, accent and status colors.
-The workspace's pixelated cube mosaic is rebuilt from the new page and accent colors,
-the sidebar and dock stay on a plain surface so the texture never bleeds through preset
-rows, and the plugin receives the same resolved colors through `status.appearance`.
+The app, sidebar, dock and plugin use plain surfaces from the resolved palette in
+`status.appearance`.
 
 ## Other appearance controls
 
@@ -102,9 +101,6 @@ rows, and the plugin receives the same resolved colors through `status.appearanc
 - **Corner radius** — Sharp, Soft, Round; applies to cards, buttons, fields, switches
   and the plugin popup through `corner_factor`.
 - **Graph display** — grid, preamp line, curve fill and spectrum toggles.
-- **Text shadow** — weak, centered blurred shadow applied only to the main workspace
-  text over the cube backdrop. Settings, chrome, sidebar rows, dock and plugin controls
-  stay crisp; the plugin mirrors the toggle for its header text.
 - **Animated sidebar** — glide the preset sidebar open and closed with a critically
   damped spring instead of snapping. Window resizing and sidebar motion snap when reduced
   motion is active or this setting is off.
@@ -120,9 +116,8 @@ rows, and the plugin receives the same resolved colors through `status.appearanc
 - `theme_pack`: empty for Default, otherwise the theme id
 - `theme_pack_name`: `Default` or the display name
 - `accent_choice`, `corner`/`corner_factor`, `font`, `text_size`/`text_scale`,
-  `user_scale`, `ui_scale`, `reduced_motion`, `text_shadow`
+  `user_scale`, `ui_scale`, `reduced_motion`
 - `colors`: resolved hex colors (`bg`, `page`, `rail`, `panel`, `panel_hi`,
   `border`, `border_soft`, `text`, `muted`, `faint`, `accent`, `accent_text`,
   `switch_on`, `on_knob`, `hover`, `press`, `track`, `knob`, `fill_neutral`,
-  `ok`, `warn`, `err`, `ink`, `dither`, `wash`); `dither` and `wash` are the
-  deep and light accent tones used to paint the pixelated cube mosaic
+  `ok`, `warn`, `err`, `ink`)

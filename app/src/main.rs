@@ -195,8 +195,6 @@ pub struct Refect {
     pub sidebar_open: bool,
     /// Wide-window sidebar visibility, persisted in settings.json.
     pub sidebar_pinned: bool,
-    /// Soft blurred shadow behind text; off for a flatter, shadow-free read.
-    pub text_shadow: bool,
     /// Glide the preset sidebar open/closed instead of snapping it.
     pub sidebar_animation: bool,
     pub show_title_menu: bool,
@@ -281,7 +279,6 @@ impl Refect {
             catalog_query: TextEdit::new(""),
             sidebar_open: false,
             sidebar_pinned: true,
-            text_shadow: true,
             sidebar_animation: true,
             show_title_menu: false,
             last_publish: String::new(),
@@ -1043,10 +1040,6 @@ impl Refect {
         tx.instant();
     }
 
-    pub fn set_text_shadow(&mut self, on: bool, tx: &mut Tx) {
-        self.change_look(tx, |s| s.text_shadow = on);
-    }
-
     pub fn set_sidebar_animation(&mut self, on: bool, tx: &mut Tx) {
         self.change_look(tx, |s| s.sidebar_animation = on);
     }
@@ -1104,7 +1097,6 @@ impl Refect {
         self.preset_compact = p.preset_compact;
         self.installed = p.installed;
         self.sidebar_pinned = p.sidebar_pinned;
-        self.text_shadow = p.text_shadow;
         self.sidebar_animation = p.sidebar_animation;
         self.installed.retain(|name| {
             self.entries.iter().any(|e| e.group == Group::AutoEq && &e.preset.name == name)
@@ -1137,7 +1129,6 @@ impl Refect {
                 preset_compact: self.preset_compact,
                 installed: self.installed.clone(),
                 sidebar_pinned: self.sidebar_pinned,
-                text_shadow: self.text_shadow,
                 sidebar_animation: self.sidebar_animation,
             });
         }
@@ -1333,7 +1324,6 @@ impl Refect {
             s.text_size = d.text_size;
             s.user_scale = d.user_scale;
             s.corner = d.corner;
-            s.text_shadow = d.text_shadow;
             s.sidebar_animation = d.sidebar_animation;
             s.show_grid = d.show_grid;
             s.show_preamp = d.show_preamp;

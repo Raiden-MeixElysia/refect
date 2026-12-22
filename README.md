@@ -11,9 +11,9 @@ A standalone 10-band parametric equalizer for Linux, built with [Rune](https://g
 - Preset library: bundled AutoEQ corrections stay hidden until you install them; saved and imported JSON presets always appear under My presets
 - Per-preset drafts: switching presets keeps unsaved edits; edited presets show a pencil and a revert action only when they differ from the saved copy
 - Sidebar can be hidden and kept hidden; narrow or tiled windows collapse it into a floating drawer and move title actions into an overflow menu
-- Appearance: color scheme (System, Dark, Light, Omarchy), 46 extra named themes with a searchable dropdown picker and color preview strips, accent, interface font, text size, corner radius, text shadow, animated sidebar, graph toggles, and reduced motion; Vercel is the first-run theme
-- Live Omarchy theme following; the app and plugin share the same resolved palette, corners, font, text scale, cube-backdrop tones and text-shadow setting
-- Workspace-only pixelated cube backdrop in muted accent tones; the sidebar and dock stay clean and the weak glyph shadow is limited to the main workspace text
+- Appearance: color scheme (System, Dark, Light, Omarchy), 46 extra named themes with a searchable dropdown picker and color preview strips, accent, interface font, text size, corner radius, animated sidebar, graph toggles, and reduced motion; Vercel is the first-run theme
+- Live Omarchy theme following; the app and plugin share the same resolved palette, corners, font and text scale
+- Plain page and sidebar surfaces with crisp text and no text shadow
 - Preset library view to install/remove bundled AutoEQ presets from the app and plugin
 - Omarchy bar plugin with quick preset switching, bypass, auto preamp, output selection, auto output, and autoload controls
 - `refect-cli` for scripting and IPC control of the running app, plus offline preset editing
@@ -74,7 +74,7 @@ Omarchy's shell disables QML hot-reload, so after plugin updates run `omarchy-re
 
 ## Themes and appearance
 
-The Appearance tab has a **Color scheme** row (System, Dark, Light, Omarchy) and, when not in Omarchy, a **Theme** row with a compact dropdown. It shows a preview strip, the active theme name and a chevron; the menu is searchable and lists **Default** plus 46 extra themes with preview strips. **Vercel** is selected on first run; **Default** uses the built-in palette and your accent, while an extra theme supplies its own palette and accent. **Text shadow** and **Animated sidebar** toggles sit alongside the font, size and corner controls. See [docs/THEMES.md](docs/THEMES.md).
+The Appearance tab has a **Color scheme** row (System, Dark, Light, Omarchy) and, when not in Omarchy, a **Theme** row with a compact dropdown. It shows a preview strip, the active theme name and a chevron; the menu is searchable and lists **Default** plus 46 extra themes with preview strips. **Vercel** is selected on first run; **Default** uses the built-in palette and your accent, while an extra theme supplies its own palette and accent. An **Animated sidebar** toggle sits alongside the font, size and corner controls. See [docs/THEMES.md](docs/THEMES.md).
 
 ## CLI examples
 

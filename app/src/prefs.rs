@@ -352,8 +352,6 @@ pub struct Prefs {
     pub installed: BTreeSet<String>,
     /// Keep the left preset sidebar docked in wide windows; narrow windows always use a drawer.
     pub sidebar_pinned: bool,
-    /// Soft blurred shadow behind text.
-    pub text_shadow: bool,
     /// Glide the preset sidebar open/closed instead of snapping it.
     pub sidebar_animation: bool,
 }
@@ -383,7 +381,6 @@ impl Prefs {
             preset_compact: true,
             installed: BTreeSet::new(),
             sidebar_pinned: true,
-            text_shadow: true,
             sidebar_animation: true,
         }
     }
@@ -609,7 +606,6 @@ pub fn load() -> Prefs {
         }
     }
     if let Some(v) = value.get("sidebar_pinned").and_then(|v| v.as_bool()) { prefs.sidebar_pinned = v; }
-    if let Some(v) = value.get("text_shadow").and_then(|v| v.as_bool()) { prefs.text_shadow = v; }
     if let Some(v) = value.get("sidebar_animation").and_then(|v| v.as_bool()) { prefs.sidebar_animation = v; }
     prefs
 }
@@ -641,7 +637,6 @@ pub fn save(p: &Prefs) {
         "preset_compact": p.preset_compact,
         "installed_presets": p.installed.iter().collect::<Vec<_>>(),
         "sidebar_pinned": p.sidebar_pinned,
-        "text_shadow": p.text_shadow,
         "sidebar_animation": p.sidebar_animation,
     });
     let _ = std::fs::write(path, format!("{value}

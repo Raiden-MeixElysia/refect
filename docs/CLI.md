@@ -95,13 +95,12 @@ refect-cli delete "Bass lift"
   "user_scale": 1.0,
   "ui_scale": 1.0,
   "reduced_motion": false,
-  "text_shadow": true,
   "colors": {
     "bg": "#...", "page": "#...", "rail": "#...", "panel": "#...", "panel_hi": "#...",
     "border": "#...", "border_soft": "#...", "text": "#...", "muted": "#...",
     "faint": "#...", "accent": "#...", "accent_text": "#...", "switch_on": "#...",
     "on_knob": "#...", "hover": "#...", "press": "#...", "track": "#...",
-    "knob": "#...", "fill_neutral": "#...", "dither": "#...", "wash": "#...",
+    "knob": "#...", "fill_neutral": "#...",
     "ink": "#...", "ok": "#...", "warn": "#...", "err": "#..."
   }
 }
@@ -110,8 +109,7 @@ refect-cli delete "Bass lift"
 Colours are `#rrggbbaa` in CLI JSON; the Omarchy plugin converts them to QML strings.
 `theme` is one of `system`, `dark`, `light`, `omarchy`; `theme_pack` is `vercel`
 on first run, empty for Default, or the id of an extra theme (for example `dracula` or
-`nightowl`). `dither` and `wash` are the deep and light accent tones used for the
-workspace's pixelated cube mosaic. `text_shadow` mirrors the Text shadow setting.
+`nightowl`).
 
 ## Environment and files
 

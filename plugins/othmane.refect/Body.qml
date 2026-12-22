@@ -25,10 +25,10 @@ FocusScope {
   Behavior on reveal {
     NumberAnimation { duration: body.reduceMotion ? 0 : 220; easing.type: Easing.OutCubic }
   }
-  readonly property real pad: 14 * u
+  readonly property real pad: 16 * u
   readonly property real hair: Math.max(1, Math.round(u))
-  readonly property real presetRowH: (40 + Math.max(0, textScale - 1) * 28) * u
-  readonly property real outputRowH: 34 * u
+  readonly property real presetRowH: (44 + Math.max(0, textScale - 1) * 28) * u
+  readonly property real outputRowH: 38 * u
   readonly property real visiblePresetRows: 5
   readonly property real visibleOutputRows: 3
 
@@ -191,7 +191,9 @@ FocusScope {
       refresh: "M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4",
       grow: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
       check: "M5 12.5l4.5 4.5L19 7.5",
-      next: "M9 6l6 6-6 6"
+      next: "M9 6l6 6-6 6",
+      pencil: "M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3zM14 7l3 3",
+      revert: "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"
     })
     width: size * body.u
     height: size * body.u
@@ -761,6 +763,7 @@ FocusScope {
             required property var modelData
             required property int index
             readonly property bool active: body.activePresetIndex === index
+            readonly property bool edited: prow.modelData.modified === true
             width: ListView.view.width
             height: body.presetRowH
             radius: body.rr(6)
@@ -776,8 +779,8 @@ FocusScope {
             Column {
               anchors.left: parent.left
               anchors.leftMargin: 10 * body.u
-              anchors.right: parent.right
-              anchors.rightMargin: 28 * body.u
+              anchors.right: prowActions.left
+              anchors.rightMargin: 8 * body.u
               anchors.verticalCenter: parent.verticalCenter
               spacing: 1 * body.u
               T {
@@ -807,23 +810,77 @@ FocusScope {
                 }
               }
             }
-            Icon {
+            Row {
+              id: prowActions
               anchors.right: parent.right
-              anchors.rightMargin: 10 * body.u
+              anchors.rightMargin: 8 * body.u
               anchors.verticalCenter: parent.verticalCenter
-              name: "check"
-              size: 13
-              color: body.cAccent
-              opacity: prow.active ? 1 : 0
-              scale: prow.active ? 1 : 0.55
-              Behavior on opacity { NumberAnimation { duration: body.reduceMotion ? 0 : 150 } }
-              Behavior on scale {
-                NumberAnimation { duration: body.reduceMotion ? 0 : 200; easing.type: Easing.OutBack }
+              spacing: 4 * body.u
+              z: 2
+              Item {
+                visible: prow.edited
+                width: 16 * body.u
+                height: 24 * body.u
+                Icon {
+                  anchors.centerIn: parent
+                  name: "pencil"
+                  size: 11.5
+                  color: body.cAccent
+                }
+              }
+              Item {
+                visible: prow.edited
+                width: 24 * body.u
+                height: 24 * body.u
+                Rectangle {
+                  anchors.fill: parent
+                  radius: width / 2
+                  color: revTap.containsMouse && body.interactive ? body.cSurfaceHi : "transparent"
+                  Behavior on color { ColorAnimation { duration: body.reduceMotion ? 0 : 90 } }
+                }
+                Icon {
+                  anchors.centerIn: parent
+                  name: "revert"
+                  size: 12.5
+                  color: body.cAccent
+                  opacity: body.interactive ? 1 : 0.4
+                  scale: revTap.pressed ? 0.84 : (revTap.containsMouse && body.interactive ? 1.08 : 1.0)
+                  Behavior on scale {
+                    NumberAnimation { duration: body.reduceMotion ? 0 : 120; easing.type: Easing.OutBack }
+                  }
+                }
+                Tap {
+                  id: revTap
+                  anchors.fill: parent
+                  action: "revert"
+                  value: String(prow.modelData.name || "")
+                  enabled: body.interactive && prow.edited
+                }
+              }
+              Item {
+                visible: prow.active
+                width: 18 * body.u
+                height: 24 * body.u
+                Icon {
+                  anchors.centerIn: parent
+                  name: "check"
+                  size: 13
+                  color: body.cAccent
+                  opacity: prow.active ? 1 : 0
+                  scale: prow.active ? 1 : 0.55
+                  Behavior on opacity { NumberAnimation { duration: body.reduceMotion ? 0 : 150 } }
+                  Behavior on scale {
+                    NumberAnimation { duration: body.reduceMotion ? 0 : 200; easing.type: Easing.OutBack }
+                  }
+                }
               }
             }
             Tap {
               id: prowTap
-              anchors.fill: parent
+              anchors.left: parent.left
+              anchors.top: parent.top
+              anchors.bottom: parent.bottom
+              anchors.right: prow.edited ? prowActions.left : parent.right
               action: "preset"
               value: String(prow.modelData.name || "")
               enabled: body.interactive && !prow.active
@@ -899,37 +956,33 @@ FocusScope {
               NumberAnimation { duration: body.reduceMotion ? 0 : 110; easing.type: Easing.OutCubic }
             }
 
-            // Vector radio: Shape keeps the ring and dot smooth at fractional panel scales.
-            Item {
+            // Crisp antialiased ring + dot radio (avoids Shape/CurveRenderer pixelation at small sizes).
+            Rectangle {
               id: radio
               anchors.left: parent.left
               anchors.leftMargin: 10 * body.u
               anchors.verticalCenter: parent.verticalCenter
-              width: 10 * body.u; height: width
-              Shape {
-                width: 10; height: 10
-                scale: radio.width / 10
-                transformOrigin: Item.TopLeft
-                preferredRendererType: Shape.CurveRenderer
-                ShapePath {
-                  strokeColor: orow.modelData.selected === true ? body.cAccent : body.cLine
-                  strokeWidth: 1.25
-                  fillColor: "transparent"
-                  PathSvg { path: "M5 1.6a3.4 3.4 0 1 0 0 6.8a3.4 3.4 0 1 0 0-6.8" }
-                }
-              }
-              Shape {
-                width: 10; height: 10
-                scale: radio.width / 10
-                transformOrigin: Item.TopLeft
+              width: Math.round(12 * body.u)
+              height: width
+              radius: width / 2
+              color: "transparent"
+              border.width: Math.max(1, Math.round(1.4 * body.u))
+              border.color: orow.modelData.selected === true ? body.cAccent : body.cLine
+              antialiasing: true
+              Behavior on border.color { ColorAnimation { duration: body.reduceMotion ? 0 : 150 } }
+              Rectangle {
+                anchors.centerIn: parent
+                width: Math.max(4, Math.round(radio.width * 0.48))
+                height: width
+                radius: width / 2
+                color: body.cAccent
+                antialiasing: true
                 opacity: orow.modelData.selected === true ? 1 : 0
-                preferredRendererType: Shape.CurveRenderer
-                ShapePath {
-                  fillColor: body.cAccent
-                  strokeColor: "transparent"
-                  PathSvg { path: "M5 3.3a1.7 1.7 0 1 0 0 3.4a1.7 1.7 0 1 0 0-3.4" }
-                }
+                scale: orow.modelData.selected === true ? 1 : 0.4
                 Behavior on opacity { NumberAnimation { duration: body.reduceMotion ? 0 : 150 } }
+                Behavior on scale {
+                  NumberAnimation { duration: body.reduceMotion ? 0 : 180; easing.type: Easing.OutBack }
+                }
               }
             }
             T {
@@ -988,13 +1041,16 @@ FocusScope {
         // Only meaningful when there is another output to switch between,
         // or when the current output already has a preset remembered.
         readonly property bool shown: body.outputs.length > 1 || body.autoloadOn || body.linkedPreset !== ""
-        height: shown ? 38 * body.u : 0
+        height: shown ? 52 * body.u : 0
         Behavior on height {
           NumberAnimation { duration: body.reduceMotion ? 0 : 200; easing.type: Easing.OutCubic }
         }
 
         ToggleTile {
-          anchors.fill: parent
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
+          height: 42 * body.u
           opacity: autoloadWrap.shown ? 1 : 0
           label: body.t("autoload.toggle", "Autoload on this output")
           on: body.autoloadOn
@@ -1004,7 +1060,7 @@ FocusScope {
         }
       }
 
-      Item { width: 1; height: 6 * body.u }
+      Item { width: 1; height: 10 * body.u }
     }
   }
 

@@ -41,7 +41,7 @@ Panel {
   // with slightly smaller text and controls inside.
   readonly property real unit: Style.effectiveSpacingScale
     * Math.max(80, Math.min(140, Number(setting("size", 108)) || 108)) / 100
-  readonly property real panelWidth: 352
+  readonly property real panelWidth: 364
   readonly property real bodyWidth: 384
 
   // Palette, corner radius, font and dither tone resolved by the running app.
@@ -115,6 +115,7 @@ Panel {
     else if (action === "auto-output") run(["output", "auto", autoOutput ? "off" : "on"])
     else if (action === "output") run(["output", String(value)])
     else if (action === "preset") run(["preset", String(value)])
+    else if (action === "revert") run(["reset", String(value)])
     else if (action === "autoload") {
       var name = preset && preset.name ? String(preset.name) : ""
       if (!name) return

@@ -129,6 +129,7 @@ pub struct Refect {
     /// Appearance and display preferences.
     pub font: UiFont,
     pub text_size: TextSize,
+    pub user_scale: f32,
     pub corner: CornerStyle,
     pub show_grid: bool,
     pub show_preamp: bool,
@@ -216,6 +217,7 @@ impl Refect {
             persist: false,
             font: UiFont::default(),
             text_size: TextSize::default(),
+            user_scale: 1.0,
             corner: CornerStyle::default(),
             show_grid: true,
             show_preamp: true,
@@ -329,12 +331,25 @@ impl Refect {
         (e.group, e.preset.name.clone())
     }
 
+    /// True when the working copy has real user edits relative to `saved`.
+    /// While `auto_preamp` is active, an automatic clip-guard trim alone does not count
+    /// as editing the preset — otherwise clicking any preset would immediately mark it edited.
+    fn has_user_edits(&self, saved: &Preset, working: &Preset) -> bool {
+        if saved.bands != working.bands {
+            return true;
+        }
+        if self.auto_preamp {
+            return false;
+        }
+        (saved.preamp - working.preamp).abs() > 0.001
+    }
+
     /// Keep unsaved edits of the preset we are leaving, so returning to it restores them.
     fn stash_current_draft(&mut self) {
         let Some(i) = self.current else { return };
         let Some(e) = self.entries.get(i).cloned() else { return };
         let key = Self::entry_key(&e);
-        if e.preset != self.preset {
+        if self.has_user_edits(&e.preset, &self.preset) {
             self.drafts.insert(key, self.preset.clone());
         } else {
             self.drafts.remove(&key);
@@ -1018,6 +1033,7 @@ impl Refect {
         self.accent = p.accent;
         self.font = p.font;
         self.text_size = p.text_size;
+        self.user_scale = p.user_scale;
         self.corner = p.corner;
         self.show_grid = p.show_grid;
         self.show_preamp = p.show_preamp;
@@ -1048,6 +1064,7 @@ impl Refect {
                 accent: self.accent,
                 font: self.font,
                 text_size: self.text_size,
+                user_scale: self.user_scale,
                 corner: self.corner,
                 show_grid: self.show_grid,
                 show_preamp: self.show_preamp,
@@ -1087,7 +1104,7 @@ impl Refect {
     pub fn is_modified(&self) -> bool {
         self.current
             .and_then(|i| self.entries.get(i))
-            .is_some_and(|e| e.preset != self.preset)
+            .is_some_and(|e| self.has_user_edits(&e.preset, &self.preset))
     }
 
     /// Change one band (frequency, gain, Q or type), clamp it to the supported ranges and push it
@@ -1133,6 +1150,15 @@ impl Refect {
         } else if kind != BandKind::Off {
             self.edit_band(i, tx, |b| b.kind = BandKind::Off);
         }
+    }
+
+    pub fn step_scale(&mut self, delta: f32, tx: &mut Tx) {
+        let next = ((self.user_scale + delta) * 20.0).round() / 20.0;
+        self.change_look(tx, |s| s.user_scale = next.clamp(0.75, 1.50));
+    }
+
+    pub fn reset_scale(&mut self, tx: &mut Tx) {
+        self.change_look(tx, |s| s.user_scale = 1.0);
     }
 
     pub fn toggle_bypass(&mut self) {
@@ -1245,6 +1271,7 @@ impl Refect {
             s.accent = d.accent;
             s.font = d.font;
             s.text_size = d.text_size;
+            s.user_scale = d.user_scale;
             s.corner = d.corner;
             s.show_grid = d.show_grid;
             s.show_preamp = d.show_preamp;
@@ -1388,29 +1415,51 @@ fn publish_status(s: &mut Refect) {
 /// Refresh the status bar, spectrum and per-app mixer, and answer `refect-cli` requests.
 /// Blocking PulseAudio/PipeWire work runs on the background sync worker; `poll` only drains
 /// its latest snapshot so a stalled `pactl` can never hold up a frame.
-fn poll(s: &mut Refect, _t: f64, tx: &mut Tx) -> bool {
+fn poll(s: &mut Refect, t: f64, tx: &mut Tx) -> bool {
     let mut changed = ctl::serve(s, tx);
+    // A drawer or overflow menu belongs to the narrow layout only. Close it when the
+    // window grows so it does not reappear later as a stale open panel.
+    if s.sidebar_open && crate::view::is_wide_measured() {
+        s.sidebar_open = false;
+        changed = true;
+    }
+    if s.show_title_menu && crate::view::title_fits_measured() {
+        s.show_title_menu = false;
+        changed = true;
+    }
     if s.theme_mode == ThemeMode::Omarchy {
-        // Omarchy copies the selected theme into place, so a new selection shows up here.
-        let next = Omarchy::load();
-        if s.omarchy != next {
-            s.omarchy = next;
-            changed = true;
+        // Omarchy swaps the current theme directory in place. Only parse the theme files
+        // when their fingerprint changes, so an unchanged theme costs a few stat calls.
+        let stamp = crate::prefs::omarchy_stamp();
+        let was = OMARCHY_STAMP.with(|c| c.replace(stamp));
+        if was != stamp {
+            let next = Omarchy::load();
+            if s.omarchy != next {
+                s.omarchy = next;
+                changed = true;
+            }
         }
-        tx.wake_after(Duration::from_millis(1_000));
+        tx.wake_after(Duration::from_millis(750));
     }
     let Some(h) = &s.engine else {
         sync_tray(s);
-        publish_status(s);
+        publish_if_due(s, t, changed);
         return changed;
     };
     let spectrum = h.spectrum();
-    if spectrum != s.spectrum {
+    let spectrum_changed = spectrum
+        .iter()
+        .zip(s.spectrum.iter())
+        .any(|(a, b)| (a - b).abs() > 0.004);
+    let state_changed = changed;
+    if spectrum_changed {
         s.spectrum = spectrum;
         changed = true;
     }
     let Status { state, error, underruns } = h.status();
-    changed |= state != s.state || underruns != s.underruns || error != s.error;
+    let engine_changed = state != s.state || underruns != s.underruns || error != s.error;
+    changed |= engine_changed;
+    let mut state_changed = state_changed || engine_changed;
     s.state = state;
     s.underruns = underruns;
     s.error = error;
@@ -1425,6 +1474,7 @@ fn poll(s: &mut Refect, _t: f64, tx: &mut Tx) -> bool {
         if !snap.outputs.is_empty() && snap.outputs != s.outputs {
             s.outputs = snap.outputs.clone();
             changed = true;
+            state_changed = true;
         }
         // Follow a new hardware default or a moved playback stream while automatic switching is
         // on; otherwise keep the chosen device until it disappears, then fall back to a usable one.
@@ -1438,24 +1488,46 @@ fn poll(s: &mut Refect, _t: f64, tx: &mut Tx) -> bool {
                 s.device = next.clone();
                 s.apply_autoload_for(&next);
                 changed = true;
+                state_changed = true;
             }
         }
         if snap.apps != s.apps {
             s.apps = snap.apps;
             changed = true;
+            state_changed = true;
         }
     }
     match s.state {
-        STATE_STARTING => tx.wake_after(Duration::from_millis(100)),
+        STATE_STARTING => tx.wake_after(Duration::from_millis(80)),
         STATE_RUNNING => {
-            let active = s.spectrum.iter().any(|v| *v > 0.006);
-            tx.wake_after(Duration::from_millis(if active { 40 } else { 120 }));
+            // 30 fps while audio is active keeps spectrum bars fluid without starving input
+            // or rebuilding the full view tree at 60+ fps.
+            let peak = s.spectrum.iter().copied().fold(0.0f32, f32::max);
+            let ms = if peak > 0.002 { 33 } else { 120 };
+            tx.wake_after(Duration::from_millis(ms));
         }
         _ => {}
     }
     sync_tray(s);
-    publish_status(s);
+    publish_if_due(s, t, state_changed);
     changed
+}
+
+thread_local! {
+    /// Fingerprint of the Omarchy theme files last parsed by `poll`.
+    static OMARCHY_STAMP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Clock time of the last status mirror write, for throttling between real changes.
+    static LAST_PUBLISH: std::cell::Cell<f64> = const { std::cell::Cell::new(-10.0) };
+}
+
+/// Mirror status for the Omarchy plugin. Immediate when something real changed; otherwise
+/// at most once per second so idle frames never allocate and serialize JSON unnecessarily.
+fn publish_if_due(s: &mut Refect, t: f64, changed: bool) {
+    let due = LAST_PUBLISH.with(|c| t - c.get() >= 1.0);
+    if changed || due {
+        publish_status(s);
+        LAST_PUBLISH.with(|c| c.set(t));
+    }
 }
 
 mod scenes {
@@ -1720,6 +1792,33 @@ fn sync_tray(s: &Refect) {
     });
 }
 
+fn on_key(s: &mut Refect, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    let mod_held = ev.mods.ctrl || ev.mods.cmd;
+    if !mod_held {
+        return false;
+    }
+    let ch = match &ev.key {
+        rune::Key::Command(c) => Some(*c),
+        rune::Key::Text(t) if t.chars().count() == 1 => t.chars().next(),
+        _ => None,
+    };
+    match ch {
+        Some('+') | Some('=') => {
+            s.step_scale(0.10, tx);
+            true
+        }
+        Some('-') | Some('_') => {
+            s.step_scale(-0.10, tx);
+            true
+        }
+        Some('0') => {
+            s.reset_scale(tx);
+            true
+        }
+        _ => false,
+    }
+}
+
 fn main() {
     // Only one Refect process: a second launch exits instead of adding another tray icon.
     let args: Vec<String> = std::env::args().collect();
@@ -1763,6 +1862,7 @@ fn main() {
         ],
         min_size: Some((1000.0, 640.0)),
         poll: Some(poll),
+        on_key: Some(on_key),
         ..AppSpec::new("Refect", (1120.0, 740.0), init, view::view)
     })
     .keep_running();

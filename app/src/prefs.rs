@@ -331,6 +331,7 @@ pub struct Prefs {
     pub accent: Accent,
     pub font: UiFont,
     pub text_size: TextSize,
+    pub user_scale: f32,
     pub corner: CornerStyle,
     pub show_grid: bool,
     pub show_preamp: bool,
@@ -361,6 +362,7 @@ impl Prefs {
             accent: Accent::default(),
             font: UiFont::default(),
             text_size: TextSize::default(),
+            user_scale: 1.0,
             corner: CornerStyle::default(),
             show_grid: true,
             show_preamp: true,
@@ -431,6 +433,28 @@ impl Omarchy {
         }
         None
     }
+}
+
+/// A cheap fingerprint of the files [`Omarchy::load`] reads. Polling compares this
+/// before parsing TOML so an unchanged theme costs a few metadata checks, not a file
+/// read and parse on every frame.
+pub fn omarchy_stamp() -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for root in roots() {
+        let current = root.join("current");
+        let _ = std::fs::read_link(&current).map(|target| target.hash(&mut h));
+        for path in [current.join("theme").join("colors.toml"), current.join("theme.name")] {
+            path.hash(&mut h);
+            if let Ok(meta) = std::fs::metadata(&path) {
+                meta.len().hash(&mut h);
+                if let Ok(modified) = meta.modified() {
+                    modified.hash(&mut h);
+                }
+            }
+        }
+    }
+    h.finish()
 }
 
 /// Omarchy's state directory, then its older config location.
@@ -540,6 +564,11 @@ pub fn load() -> Prefs {
     if let Some(size) = value.get("text_size").and_then(|v| v.as_str()).and_then(TextSize::from_key) {
         prefs.text_size = size;
     }
+    if let Some(scale) = value.get("user_scale").and_then(|v| v.as_f64()) {
+        if scale.is_finite() {
+            prefs.user_scale = (scale as f32).clamp(0.75, 1.50);
+        }
+    }
     if let Some(corner) = value.get("corner").and_then(|v| v.as_str()).and_then(CornerStyle::from_key) {
         prefs.corner = corner;
     }
@@ -587,6 +616,7 @@ pub fn save(p: &Prefs) {
         "accent": p.accent.key(),
         "font": p.font.key(),
         "text_size": p.text_size.key(),
+        "user_scale": p.user_scale,
         "corner": p.corner.key(),
         "show_grid": p.show_grid,
         "show_preamp": p.show_preamp,

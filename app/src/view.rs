@@ -27,6 +27,38 @@ thread_local! {
     static REDUCED_MOTION: Cell<bool> = const { Cell::new(false) };
     /// Window width from the most recent layout pass, used for responsive breakpoints.
     static WINDOW_W: Cell<f32> = const { Cell::new(1120.0) };
+    /// True once the window has completed at least one layout pass.
+    static WINDOW_MEASURED: Cell<bool> = const { Cell::new(false) };
+    /// Responsive chrome/spacing scale factor derived from the window width and user zoom.
+    static UI_SCALE: Cell<f32> = const { Cell::new(1.0) };
+    /// User zoom factor adjusted with Ctrl+Shift++ / Ctrl+Shift+- / Ctrl+Shift+0.
+    static USER_SCALE: Cell<f32> = const { Cell::new(1.0) };
+}
+
+/// Smoothly maps window width to a UI spacing scale factor (compact in narrow tiles,
+/// roomier on wide displays), mirroring OpenCode's responsive density.
+fn window_scale(width: f32) -> f32 {
+    if width < 1020.0 {
+        0.88
+    } else if width < 1140.0 {
+        0.88 + (width - 1020.0) / 120.0 * 0.12
+    } else if width > 1440.0 {
+        1.0 + ((width - 1440.0) / 480.0).min(1.0) * 0.08
+    } else {
+        1.0
+    }
+}
+
+/// Scale a chrome or spacing length by the current responsive UI scale factor.
+fn sc(value: f32) -> f32 {
+    (value * UI_SCALE.with(|c| c.get())).round()
+}
+
+/// Scale an icon with the current UI scale/user zoom, clamped so glyphs stay crisp
+/// and proportional next to scaled text and controls.
+fn ico(glyph: &'static rune::Icon, size: f32) -> El {
+    let k = UI_SCALE.with(|c| c.get()).clamp(0.88, 1.35);
+    rune::icon(glyph, (size * k).round())
 }
 
 /// Below this width the preset sidebar auto-collapses and opens as a drawer on demand.
@@ -38,8 +70,18 @@ pub(crate) fn is_narrow_window() -> bool {
     WINDOW_W.with(|c| c.get()) < SIDEBAR_COLLAPSE_W
 }
 
-fn title_overflow() -> bool {
+/// True only after a layout pass has measured the window as wide, so startup scenes
+/// never discard `sidebar_open` or `show_title_menu` before the first frame.
+pub(crate) fn is_wide_measured() -> bool {
+    WINDOW_MEASURED.with(|c| c.get()) && !is_narrow_window()
+}
+
+pub(crate) fn title_overflow() -> bool {
     WINDOW_W.with(|c| c.get()) < TITLE_OVERFLOW_W
+}
+
+pub(crate) fn title_fits_measured() -> bool {
+    WINDOW_MEASURED.with(|c| c.get()) && !title_overflow()
 }
 
 fn set_look(font: UiFont, size: TextSize, corner: CornerStyle) {
@@ -50,7 +92,8 @@ fn set_look(font: UiFont, size: TextSize, corner: CornerStyle) {
 /// their mono family.
 fn ts(size: f32, weight: f32) -> TextStyle {
     let (font, text_size, _) = LOOK.with(|c| c.get());
-    let style = TextStyle::new(((size * text_size.factor()) * 100.0).round() / 100.0, weight);
+    let zoom = USER_SCALE.with(|c| c.get());
+    let style = TextStyle::new(((size * text_size.factor() * zoom) * 100.0).round() / 100.0, weight);
     if style.family == Family::Sans {
         style.family(font.family())
     } else {
@@ -427,6 +470,8 @@ pub fn appearance_data(s: &Refect) -> serde_json::Value {
         "font": s.font.key(),
         "text_size": s.text_size.key(),
         "text_scale": s.text_size.factor(),
+        "user_scale": s.user_scale,
+        "ui_scale": UI_SCALE.with(|c| c.get()),
         "reduced_motion": REDUCED_MOTION.with(|c| c.get()),
         "colors": {
             "bg": qml_color(c.bg),
@@ -592,12 +637,14 @@ pub fn view(s: &Refect, cx: &mut Cx<Refect>) -> El {
     set_look(s.font, s.text_size, s.corner);
     SYSTEM_DARK.with(|c| c.set(cx.system_dark()));
     REDUCED_MOTION.with(|c| c.set(cx.system_reduced_motion()));
-    let width = cx
-        .layout_size("window")
-        .map(|sz| sz[0])
-        .filter(|w| *w > 1.0)
-        .unwrap_or_else(|| WINDOW_W.with(|c| c.get()));
-    WINDOW_W.with(|c| c.set(width));
+    if let Some(w) = cx.layout_size("window").map(|sz| sz[0]).filter(|w| *w > 1.0) {
+        WINDOW_W.with(|c| c.set(w));
+        WINDOW_MEASURED.with(|c| c.set(true));
+    }
+    let width = WINDOW_W.with(|c| c.get());
+    let zoom = s.user_scale.clamp(0.75, 1.50);
+    USER_SCALE.with(|c| c.set(zoom));
+    UI_SCALE.with(|c| c.set(window_scale(width) * zoom));
     let p = paint(s, cx);
     let mut window = row()
         .key("window")
@@ -620,34 +667,17 @@ pub fn view(s: &Refect, cx: &mut Cx<Refect>) -> El {
     }
     let narrow = width < SIDEBAR_COLLAPSE_W;
     let sidebar_visible = if narrow { s.sidebar_open } else { s.sidebar_pinned };
-    if sidebar_visible && narrow {
-        // Narrow window: the preset sidebar floats over the workspace instead of squeezing it.
+    // Keep the preset sidebar inline (never floating over the workspace) so it slides
+    // cleanly in and out beside the dock in both wide and narrow/tiled windows.
+    if sidebar_visible {
         window = window
-            .child(main_pane(s, cx, p))
-            .child(
-                el().key("sidebar-scrim")
-                    .absolute(DOCK_W + 1.0, 0.0)
-                    .w((width - DOCK_W - 1.0).max(0.0)).h_full()
-                    .fill(Color::BLACK.alpha(0.22))
-                    .on_press_tx(|s: &mut Refect, tx: &mut Tx| s.close_sidebar(tx))
-                    .a11y_hidden(),
-            )
             .child(
                 sidebar(s, p)
-                    .absolute(DOCK_W + 1.0, 0.0)
-                    .h_full()
-                    .transition(Transition::offset(-12.0, 0.0).combined(Transition::opacity())),
-            );
-    } else {
-        // Wide window: the translucent preset sidebar can be kept docked on the left,
-        // casting a soft shadow across the workspace, or hidden to give the graph full width.
-        if sidebar_visible {
-            window = window
-                .child(sidebar(s, p).transition(Transition::offset(-10.0, 0.0).combined(Transition::opacity())))
-                .child(hair("side-hair", p));
-        }
-        window = window.child(main_pane(s, cx, p));
+                    .transition(Transition::offset(-14.0, 0.0).combined(Transition::opacity())),
+            )
+            .child(hair("side-hair", p));
     }
+    window = window.child(main_pane(s, cx, p));
     window
 }
 
@@ -674,19 +704,20 @@ fn dock(s: &Refect, p: Paint) -> El {
     // themes; lift them toward the text colour so they stay readable next to the active one.
     let idle = t.muted.mix(t.text, if p.dark { 0.38 } else { 0.16 });
     let nav = |glyph: &'static rune::Icon, color: Color| {
-        rune::icon(glyph, ICON).key("icon").color(color).a11y_hidden()
+        ico(glyph, ICON).key("icon").color(color).a11y_hidden()
     };
 
     col()
         .key("dock")
-        .w(DOCK_W)
+        .w(sc(DOCK_W))
         .h_full()
         .fill(t.rail)
         .items_center()
-        .pt(13.0)
-        .pb(12.0)
-        .gap(5.0)
-        .child(canvas(mark_shape(t.accent)).key("dock-mark").size(21.0, 19.0).a11y_hidden())
+        .pt(sc(13.0))
+        .pb(sc(12.0))
+        .gap(sc(5.0))
+        .motion(motion::REFLOW)
+        .child(canvas(mark_shape(t.accent)).key("dock-mark").size(sc(21.0), sc(19.0)).a11y_hidden())
         .child(el().key("dock-space").h(7.0))
         .child(dock_button(
             "dock-eq",
@@ -757,7 +788,7 @@ fn dock_button(
         .role("button")
         .label(label)
         .focusable(true)
-        .size(36.0, 36.0)
+        .size(sc(36.0).clamp(32.0, 48.0), sc(36.0).clamp(32.0, 48.0))
         .radius(rr(10.0))
         .center()
         .fill(if enabled { fill } else { Color::TRANSPARENT })
@@ -891,7 +922,7 @@ fn sidebar(s: &Refect, p: Paint) -> El {
         .fill(t.panel)
         .border(p.hair, t.border)
         .center_y()
-        .child(rune::icon(&ic::MAGNIFYING_GLASS, 14.0).key("search-icon").color(t.faint).a11y_hidden())
+        .child(ico(&ic::MAGNIFYING_GLASS, 14.0).key("search-icon").color(t.faint).a11y_hidden())
         .child(
             text_input(&s.query, ts(12.5, 400.0))
                 .key("preset-search")
@@ -931,7 +962,7 @@ fn sidebar(s: &Refect, p: Paint) -> El {
                 .press_scale(0.985)
                 .on_press_tx(|s: &mut Refect, tx: &mut Tx| s.toggle_preset_menu(tx))
                 .child(
-                    rune::icon(&ic::SLIDERS, 13.0)
+                    ico(&ic::SLIDERS, 13.0)
                         .key("icon")
                         .color(if s.show_preset_menu { t.accent } else { t.muted })
                         .a11y_hidden(),
@@ -946,7 +977,7 @@ fn sidebar(s: &Refect, p: Paint) -> El {
                         .truncate()
                         .a11y_hidden(),
                 )
-                .child(rune::icon(&ic::CHEVRON_DOWN, 10.0).key("chev").color(t.faint).a11y_hidden()),
+                .child(ico(&ic::CHEVRON_DOWN, 10.0).key("chev").color(t.faint).a11y_hidden()),
         )
         .child(
             el().key("catalog-open")
@@ -963,7 +994,7 @@ fn sidebar(s: &Refect, p: Paint) -> El {
                 .motion(motion::SNAPPY)
                 .press_scale(0.94)
                 .on_press_tx(|s: &mut Refect, tx: &mut Tx| s.set_view(Workspace::Catalog, tx))
-                .child(rune::icon(&ic::LIBRARY, 13.0).key("icon").color(t.muted).a11y_hidden()),
+                .child(ico(&ic::LIBRARY, 13.0).key("icon").color(t.muted).a11y_hidden()),
         );
     let filter_bar = if is_narrow_window() {
         filter_bar.child(
@@ -981,7 +1012,7 @@ fn sidebar(s: &Refect, p: Paint) -> El {
                 .motion(motion::SNAPPY)
                 .press_scale(0.94)
                 .on_press_tx(|s: &mut Refect, tx: &mut Tx| s.close_sidebar(tx))
-                .child(rune::icon(&ic::X_MARK, 12.0).key("icon").color(t.muted).a11y_hidden()),
+                .child(ico(&ic::X_MARK, 12.0).key("icon").color(t.muted).a11y_hidden()),
         )
     } else {
         filter_bar
@@ -1003,7 +1034,7 @@ fn sidebar(s: &Refect, p: Paint) -> El {
     let edge_shade = Color::BLACK.alpha(if p.dark { 0.22 } else { 0.05 });
     let mut side = col()
         .key("sidebar")
-        .w(SIDEBAR_W)
+        .w(sc(SIDEBAR_W))
         .h_full()
         .motion(motion::GLIDE)
         .fill(side_fill)
@@ -1075,7 +1106,7 @@ fn preset_filter_menu(s: &Refect, p: Paint) -> El {
                 .motion(motion::SNAPPY)
                 .on_press_tx(move |s: &mut Refect, tx: &mut Tx| s.set_preset_filter(filter, tx))
                 .child(
-                    rune::icon(&ic::CHECK, 12.0)
+                    ico(&ic::CHECK, 12.0)
                         .key("check")
                         .color(if active { t.accent } else { Color::TRANSPARENT })
                         .a11y_hidden(),
@@ -1246,7 +1277,7 @@ fn preset_row(i: usize, e: &Entry, selected: bool, modified: bool, compact: bool
                 .a11y_hidden(),
         );
     let edit_icon = || {
-        rune::icon(&ic::PENCIL, if compact { 10.5 } else { 11.5 })
+        ico(&ic::PENCIL, if compact { 10.5 } else { 11.5 })
             .key(format!("preset-edited-{i}"))
             .color(t.accent)
             .a11y_hidden()
@@ -1274,7 +1305,7 @@ fn preset_row(i: usize, e: &Entry, selected: bool, modified: bool, compact: bool
                 }
             })
             .child(
-                rune::icon(&ic::OUTLINE_ROTATE_CLOCKWISE, if compact { 11.5 } else { 12.5 })
+                ico(&ic::OUTLINE_ROTATE_CLOCKWISE, if compact { 11.5 } else { 12.5 })
                     .key("icon")
                     .color(if modified { t.accent } else { t.faint.alpha(0.42) })
                     .a11y_hidden(),
@@ -1491,13 +1522,17 @@ fn main_pane(s: &Refect, cx: &mut Cx<Refect>, p: Paint) -> El {
         .min_w(0.0)
         .min_h(0.0)
         .h_full()
-        .padding(16.0)
-        .gap(10.0)
-        .motion(motion::GLIDE);
+        .padding(sc(16.0))
+        .gap(sc(10.0))
+        .motion(motion::REFLOW);
     if s.view == Workspace::Create {
         return pane
-            .child(create_bar(s, p))
-            .child(create_workspace(s, cx, p));
+            .child(create_bar(s, p).motion(motion::REFLOW))
+            .child(
+                create_workspace(s, cx, p)
+                    .motion(motion::GLIDE)
+                    .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity())),
+            );
     }
     pane = pane.child(title_row(s, p));
     if s.show_title_menu && title_overflow() {
@@ -1509,17 +1544,23 @@ fn main_pane(s: &Refect, cx: &mut Cx<Refect>, p: Paint) -> El {
                 .key("action-error")
                 .font(ts(11.5, 500.0))
                 .color(t.err)
-                .w_full(),
+                .w_full()
+                .motion(motion::MORPH)
+                .transition(Transition::offset(0.0, -4.0).combined(Transition::opacity())),
         );
     }
     if s.show_outputs {
         pane = pane.child(output_menu(s, p));
     }
-    pane.child(match s.view {
+    let body = match s.view {
         Workspace::Bands => bands_view(s, cx, p),
         Workspace::Catalog => catalog_view(s, cx, p),
         _ => eq_workspace(s, cx, p),
-    })
+    };
+    pane.child(
+        body.motion(motion::GLIDE)
+            .transition(Transition::offset(0.0, 6.0).combined(Transition::opacity())),
+    )
 }
 
 fn create_bar(s: &Refect, p: Paint) -> El {
@@ -1604,7 +1645,7 @@ fn create_bar(s: &Refect, p: Paint) -> El {
                 .w_full()
                 .gap(6.0)
                 .center_y()
-                .child(rune::icon(&ic::CHECK, 12.0).key("new-note-icon").color(t.ok).a11y_hidden())
+                .child(ico(&ic::CHECK, 12.0).key("new-note-icon").color(t.ok).a11y_hidden())
                 .child(
                     text(note.clone())
                         .key("new-note")
@@ -1683,7 +1724,7 @@ fn title_row(s: &Refect, p: Paint) -> El {
         );
     if modified {
         left = left.child(
-            rune::icon(&ic::PENCIL, 12.5)
+            ico(&ic::PENCIL, 12.5)
                 .key("title-edited-icon")
                 .color(t.accent)
                 .a11y_hidden(),
@@ -1695,9 +1736,9 @@ fn title_row(s: &Refect, p: Paint) -> El {
         .role("button")
         .label(format!("Output device: {output}"))
         .focusable(true)
-        .h(28.0)
-        .px(9.0)
-        .gap(6.0)
+        .h(sc(28.0).clamp(26.0, 38.0))
+        .px(sc(9.0))
+        .gap(sc(6.0))
         .radius(rr(8.0))
         .center_y()
         .fill(if s.show_outputs { p.accent_soft } else { Color::TRANSPARENT })
@@ -1707,7 +1748,7 @@ fn title_row(s: &Refect, p: Paint) -> El {
         .press_scale(0.96)
         .on_press_tx(|s: &mut Refect, tx: &mut Tx| s.toggle_output_menu(tx))
         .child(
-            rune::icon(&ic::OUTLINE_AUDIO, 15.0)
+            ico(&ic::OUTLINE_AUDIO, 15.0)
                 .key("icon")
                 .color(if s.show_outputs { t.accent } else { t.muted })
                 .a11y_hidden(),
@@ -1722,7 +1763,7 @@ fn title_row(s: &Refect, p: Paint) -> El {
                 .a11y_hidden(),
         )
         .child(
-            rune::icon(&ic::CHEVRON_DOWN, 10.0)
+            ico(&ic::CHEVRON_DOWN, 10.0)
                 .key("chev")
                 .color(if s.show_outputs { t.accent } else { t.faint })
                 .a11y_hidden(),
@@ -1731,9 +1772,9 @@ fn title_row(s: &Refect, p: Paint) -> El {
     let mut bar = row()
         .key("main-title")
         .w_full()
-        .h(34.0)
-        .px(14.0)
-        .gap(9.0)
+        .h(sc(34.0).clamp(30.0, 46.0))
+        .px(sc(14.0))
+        .gap(sc(9.0))
         .center_y()
         .motion(motion::GLIDE)
         .width_leads()
@@ -1785,7 +1826,7 @@ fn sidebar_toggle_button(s: &Refect, p: Paint) -> El {
         .press_scale(0.92)
         .on_press_tx(|s: &mut Refect, tx: &mut Tx| s.toggle_sidebar(tx))
         .child(
-            rune::icon(&ic::PANEL_LEFT, 14.0)
+            ico(&ic::PANEL_LEFT, 14.0)
                 .key("icon")
                 .color(if active { t.accent } else { t.muted })
                 .a11y_hidden(),
@@ -1810,7 +1851,7 @@ fn title_menu_button(s: &Refect, p: Paint) -> El {
         .press_scale(0.92)
         .on_press_tx(|s: &mut Refect, tx: &mut Tx| s.toggle_title_menu(tx))
         .child(
-            rune::icon(&ic::ELLIPSIS, 15.0)
+            ico(&ic::ELLIPSIS, 15.0)
                 .key("icon")
                 .color(if active { t.accent } else { t.muted })
                 .a11y_hidden(),
@@ -1833,7 +1874,7 @@ fn next_output_button(key: &str, can_cycle: bool, p: Paint) -> El {
         .press_scale(0.92)
         .on_press_tx(|s: &mut Refect, tx: &mut Tx| s.cycle_output(tx))
         .child(
-            rune::icon(&ic::OUTLINE_ROTATE_CLOCKWISE, 14.0)
+            ico(&ic::OUTLINE_ROTATE_CLOCKWISE, 14.0)
                 .key("icon")
                 .color(if can_cycle { t.muted } else { t.faint })
                 .a11y_hidden(),
@@ -1870,7 +1911,7 @@ fn title_menu(s: &Refect, p: Paint) -> El {
         p,
         |s, tx| s.cycle_output(tx),
     ));
-    col()
+    let mut menu = col()
         .key("title-menu")
         .w_full()
         .fill(t.panel)
@@ -1879,7 +1920,68 @@ fn title_menu(s: &Refect, p: Paint) -> El {
         .padding(8.0)
         .gap(6.0)
         .transition(Transition::offset(0.0, -4.0).combined(Transition::opacity()))
-        .child(actions)
+        .child(actions);
+    if !s.outputs.is_empty() {
+        let mut devices = row()
+            .key("title-menu-outputs")
+            .w_full()
+            .flex_wrap()
+            .gaps(5.0, 6.0)
+            .center_y();
+        for (i, d) in s.outputs.iter().enumerate() {
+            let selected = d.name == s.output || (s.output.is_empty() && d.name == s.device);
+            devices = devices.child(
+                row()
+                    .key(format!("title-menu-output-{i}"))
+                    .role("radio")
+                    .label(d.label.clone())
+                    .checked(selected)
+                    .focusable(true)
+                    .h(26.0)
+                    .px(8.0)
+                    .gap(6.0)
+                    .radius(rr(7.0))
+                    .center_y()
+                    .fill(if selected { t.panel_hi } else { Color::TRANSPARENT })
+                    .border(p.hair, if selected { t.border } else { t.border_soft })
+                    .hover(t.hover)
+                    .press(t.press)
+                    .motion(motion::SNAPPY)
+                    .press_scale(0.96)
+                    .on_press_tx(move |s: &mut Refect, tx: &mut Tx| {
+                        s.select_output(i, tx);
+                        s.close_title_menu(tx);
+                    })
+                    .child(
+                        el().key("dot")
+                            .size(6.0, 6.0)
+                            .radius(3.0)
+                            .fill(if selected { t.accent } else { Color::TRANSPARENT })
+                            .border(p.hair, if selected { t.accent } else { t.faint })
+                            .a11y_hidden(),
+                    )
+                    .child(
+                        text(d.label.clone())
+                            .key("label")
+                            .font(ts(11.0, if selected { 550.0 } else { 450.0 }))
+                            .color(if selected { t.text } else { t.muted })
+                            .max_w(170.0)
+                            .truncate()
+                            .a11y_hidden(),
+                    ),
+            );
+        }
+        menu = menu
+            .child(
+                text("Output device")
+                    .key("title-menu-output-heading")
+                    .font(ts(10.5, 600.0))
+                    .color(t.muted)
+                    .px(2.0),
+            )
+            .child(devices);
+    }
+    menu
 }
 
 /// Top-bar bypass control: a status pill whose dot, tint and label animate between On and
@@ -2003,6 +2105,8 @@ fn output_menu(s: &Refect, p: Paint) -> El {
         .border(p.hair, t.border)
         .padding(9.0)
         .gap(7.0)
+        .motion(motion::MORPH)
+        .transition(Transition::offset(0.0, -5.0).combined(Transition::opacity()))
         .child(
             row()
                 .key("output-menu-head")
@@ -2140,7 +2244,7 @@ fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
             );
         if modified {
             item = item.child(
-                rune::icon(&ic::PENCIL, 11.5)
+                ico(&ic::PENCIL, 11.5)
                     .key("edited-icon")
                     .color(t.accent)
                     .a11y_hidden(),
@@ -2188,7 +2292,7 @@ fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
         .fill(t.panel)
         .border(p.hair, t.border)
         .center_y()
-        .child(rune::icon(&ic::MAGNIFYING_GLASS, 14.0).key("search-icon").color(t.faint).a11y_hidden())
+        .child(ico(&ic::MAGNIFYING_GLASS, 14.0).key("search-icon").color(t.faint).a11y_hidden())
         .child(
             text_input(&s.catalog_query, ts(12.5, 400.0))
                 .key("catalog-search")
@@ -2204,7 +2308,7 @@ fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(10.0)
+        .gap(14.0)
         .motion(motion::GLIDE)
         .child(
             row()
@@ -2217,7 +2321,7 @@ fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
                         .key("catalog-head-text")
                         .grow(1.0)
                         .min_w(0.0)
-                        .gap(2.0)
+                        .gap(4.0)
                         .child(
                             text("Preset library")
                                 .key("catalog-title")
@@ -2260,7 +2364,8 @@ fn eq_workspace(s: &Refect, cx: &mut Cx<Refect>, p: Paint) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(10.0)
+        .gap(sc(10.0))
+        .motion(motion::REFLOW)
         .child(curve_card(s, cx, p))
         .child(faders_card(s, p))
         .child(apps_card(s, p))
@@ -2448,43 +2553,73 @@ fn curve_shape(preset: &Preset, selected: usize, w: f32, h: f32, p: Paint, show_
     if show_grid {
         for (f, _) in FREQ_TICKS {
             let x = freq_to_norm(f) * w;
-            shape = shape.line([x, 0.0], [x, h], 0.75, LineCap::Butt, t.grid);
+            shape = shape.line([x, 0.0], [x, h], 0.55, LineCap::Butt, t.grid);
         }
         for (db, _) in DB_TICKS {
             if db == 0.0 {
                 continue;
             }
             let y = y_of(db, h);
-            shape = shape.line([0.0, y], [w, y], 0.75, LineCap::Butt, t.grid);
+            shape = shape.line([0.0, y], [w, y], 0.55, LineCap::Butt, t.grid);
         }
     }
     let zero = y_of(0.0, h);
-    shape = shape.line([0.0, zero], [w, zero], 0.9, LineCap::Butt, t.grid_zero);
+    shape = shape.line([0.0, zero], [w, zero], 0.7, LineCap::Butt, t.grid_zero);
     if show_preamp && preset.preamp.abs() > 0.05 {
         // Dashed preamp reference so the curve and its headroom target read separately.
         let y = y_of(preset.preamp, h);
         let mut x = 0.0;
         while x < w {
             let end = (x + 6.0).min(w);
-            shape = shape.line([x, y], [end, y], 0.85, LineCap::Butt, p.accent_line);
+            shape = shape.line([x, y], [end, y], 0.65, LineCap::Butt, p.accent_line);
             x += 11.0;
         }
     }
     if let Some(b) = preset.bands.get(selected) {
         if b.kind != BandKind::Off {
             let x = freq_to_norm(b.freq) * w;
-            shape = shape.line([x, 0.0], [x, h], 0.8, LineCap::Butt, t.accent.alpha(0.16));
+            shape = shape.line([x, 0.0], [x, h], 0.65, LineCap::Butt, t.accent.alpha(0.14));
         }
     }
-    let n = 720;
-    let freqs: Vec<f32> = (0..n)
-        .map(|i| FREQ_RANGE.0 * (FREQ_RANGE.1 / FREQ_RANGE.0).powf(i as f32 / (n - 1) as f32))
-        .collect();
-    let dbs = response(preset, &freqs, refect_audio::SAMPLE_RATE as f32);
-    let pts: Vec<[f32; 2]> = freqs
+    // Cache the 720-point DSP response keyed by preset values so window resizing and
+    // spectrum ticks only rescale the cached coordinates instead of re-evaluating biquads.
+    thread_local! {
+        static CURVE_CACHE: RefCell<Option<(u64, Vec<f32>, Vec<f32>)>> = const { RefCell::new(None) };
+    }
+    let curve_key = {
+        let mut k = 0xcbf29ce484222325u64;
+        let mix = |k: &mut u64, v: u64| {
+            *k ^= v;
+            *k = k.wrapping_mul(0x100000001b3);
+        };
+        mix(&mut k, preset.preamp.to_bits() as u64);
+        for b in &preset.bands {
+            mix(&mut k, b.kind as u64);
+            mix(&mut k, b.freq.to_bits() as u64);
+            mix(&mut k, b.gain.to_bits() as u64);
+            mix(&mut k, b.q.to_bits() as u64);
+        }
+        k
+    };
+    let (norm_x, dbs): (Vec<f32>, Vec<f32>) = CURVE_CACHE.with(|cache| {
+        if let Some((cached, nx, db)) = cache.borrow().as_ref() {
+            if *cached == curve_key {
+                return (nx.clone(), db.clone());
+            }
+        }
+        let n = 720;
+        let freqs: Vec<f32> = (0..n)
+            .map(|i| FREQ_RANGE.0 * (FREQ_RANGE.1 / FREQ_RANGE.0).powf(i as f32 / (n - 1) as f32))
+            .collect();
+        let dbs = response(preset, &freqs, refect_audio::SAMPLE_RATE as f32);
+        let nx: Vec<f32> = freqs.iter().map(|&f| freq_to_norm(f)).collect();
+        *cache.borrow_mut() = Some((curve_key, nx.clone(), dbs.clone()));
+        (nx, dbs)
+    });
+    let pts: Vec<[f32; 2]> = norm_x
         .iter()
         .zip(dbs.iter())
-        .map(|(&f, &db)| [freq_to_norm(f) * w, y_of(db, h)])
+        .map(|(&xn, &db)| [xn * w, y_of(db, h)])
         .collect();
     if fill_curve {
         // Split the area under the curve by sign: boosts get a stronger wash than cuts.
@@ -2520,12 +2655,12 @@ fn curve_shape(preset: &Preset, selected: usize, w: f32, h: f32, p: Paint, show_
             if last_x > first_x + 0.01 {
                 run.push([last_x, zero]);
                 run.push([first_x, zero]);
-                shape = shape.fill(run, t.accent.alpha(if positive { 0.17 } else { 0.08 }));
+                shape = shape.fill(run, t.accent.alpha(if positive { 0.13 } else { 0.06 }));
             }
             start = end;
         }
     }
-    shape.stroke(pts, 1.55, t.accent)
+    shape.stroke(pts, 1.15, t.accent)
 }
 
 fn spectrum_strip(s: &Refect, cx: &mut Cx<Refect>, p: Paint) -> El {
@@ -2566,12 +2701,12 @@ fn spectrum_shape(levels: &[f32], w: f32, h: f32, p: Paint, style: VizStyle) -> 
     let t = p.c;
     let n = levels.len().max(1);
     let mut shape = Shape::new().view_box(w, h);
-    shape = shape.line([0.0, h - 0.5], [w, h - 0.5], 1.0, LineCap::Butt, t.border_soft);
+    shape = shape.line([0.0, h - 0.5], [w, h - 0.5], 0.7, LineCap::Butt, t.border_soft);
     match style {
         VizStyle::Bars | VizStyle::Mirror => {
             // Thin bars centred in equal slots: the gap carries most of each slot.
             let slot = w / n as f32;
-            let bw = (slot * 0.38).clamp(1.0, 9.0);
+            let bw = (slot * 0.27).clamp(1.0, 6.5);
             let mirror = style == VizStyle::Mirror;
             for (i, &level) in levels.iter().enumerate() {
                 let norm = level.clamp(0.0, 1.0);
@@ -2594,9 +2729,9 @@ fn spectrum_shape(levels: &[f32], w: f32, h: f32, p: Paint, style: VizStyle) -> 
             area.push([0.0, h]);
             area.extend(pts.iter().copied());
             area.push([w, h]);
-            shape = shape.fill(area, t.accent.alpha(0.14));
+            shape = shape.fill(area, t.accent.alpha(0.10));
             if !pts.is_empty() {
-                shape = shape.stroke(pts, 1.35, t.accent.alpha(0.85));
+                shape = shape.stroke(pts, 0.95, t.accent.alpha(0.85));
             }
         }
     }
@@ -3676,15 +3811,18 @@ fn settings_pane(s: &Refect, p: Paint) -> El {
         .h_full()
         .fill(page_bg(p.dark, &p.c).alpha(0.74))
         .items_center()
+        .motion(motion::GLIDE)
+        .transition(Transition::offset(10.0, 0.0).combined(Transition::opacity()))
         .child(
             col()
                 .key("settings-inner")
                 .w_full()
                 .max_w(920.0)
                 .h_full()
-                .px(28.0)
-                .pt(24.0)
-                .pb(18.0)
+                .px(sc(28.0))
+                .pt(sc(24.0))
+                .pb(sc(18.0))
+                .motion(motion::REFLOW)
                 .child(settings_header(p))
                 .child(settings_body(s, p)),
         )
@@ -3717,7 +3855,7 @@ fn settings_header(p: Paint) -> El {
                         .press(t.press)
                         .motion(motion::SNAPPY)
                         .on_press_tx(|s: &mut Refect, tx: &mut Tx| s.close_settings(tx))
-                        .child(rune::icon(&ic::OUTLINE_ARROW_LEFT, 14.0).key("back-icon").color(t.muted).a11y_hidden())
+                        .child(ico(&ic::OUTLINE_ARROW_LEFT, 14.0).key("back-icon").color(t.muted).a11y_hidden())
                         .child(
                             text("Back to app")
                                 .font(ts(12.5, 450.0))
@@ -3795,7 +3933,7 @@ fn settings_nav(s: &Refect, p: Paint) -> El {
             SettingsTab::Presets => &ic::BULLET_LIST,
             SettingsTab::About => &ic::INFO,
         };
-        let icon = rune::icon(glyph, ICON).key("icon").color(ink).a11y_hidden();
+        let icon = ico(glyph, ICON).key("icon").color(ink).a11y_hidden();
         let label = settings_tab_label(tab);
         nav = nav.child(
             row()
@@ -4211,7 +4349,7 @@ fn theme_picker_control(s: &Refect, p: Paint) -> El {
                 .a11y_hidden(),
         )
         .child(
-            rune::icon(&ic::CHEVRON_DOWN, 11.0)
+            ico(&ic::CHEVRON_DOWN, 11.0)
                 .key("chev")
                 .color(if open { t.text } else { t.muted })
                 .rotate(if open { std::f32::consts::PI } else { 0.0 })
@@ -4298,7 +4436,7 @@ fn theme_menu(s: &Refect, p: Paint) -> El {
                         .a11y_hidden(),
                 )
                 .child(
-                    rune::icon(&ic::CHECK, 12.0)
+                    ico(&ic::CHECK, 12.0)
                         .key("check")
                         .color(if on { t.accent } else { Color::TRANSPARENT })
                         .a11y_hidden(),
@@ -4332,7 +4470,7 @@ fn theme_menu(s: &Refect, p: Paint) -> El {
         .fill(t.track)
         .border(p.hair, t.border_soft)
         .center_y()
-        .child(rune::icon(&ic::MAGNIFYING_GLASS, 14.0).key("icon").color(t.faint).a11y_hidden())
+        .child(ico(&ic::MAGNIFYING_GLASS, 14.0).key("icon").color(t.faint).a11y_hidden())
         .child(
             text_input(&s.theme_query, ts(12.5, 400.0))
                 .key("theme-search")
@@ -4363,7 +4501,7 @@ fn theme_menu(s: &Refect, p: Paint) -> El {
         })
         .padding(6.0)
         .gap(6.0)
-        .motion(motion::SNAPPY)
+        .motion(motion::MORPH)
         .transition(Transition::offset(0.0, -5.0).combined(Transition::opacity()))
         .child(search)
         .child(list)

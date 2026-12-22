@@ -35,23 +35,23 @@ thread_local! {
     static USER_SCALE: Cell<f32> = const { Cell::new(1.0) };
 }
 
-/// Smoothly maps window width to a UI spacing scale factor (compact in narrow tiles,
-/// roomier on wide displays), mirroring OpenCode's responsive density.
+/// Smoothly maps window width to a UI spacing scale factor with a gentle continuous
+/// ramp (no sudden stepping while dragging a window border or tiling).
 fn window_scale(width: f32) -> f32 {
-    if width < 1020.0 {
-        0.88
-    } else if width < 1140.0 {
-        0.88 + (width - 1020.0) / 120.0 * 0.12
-    } else if width > 1440.0 {
-        1.0 + ((width - 1440.0) / 480.0).min(1.0) * 0.08
+    if width <= 960.0 {
+        0.94
+    } else if width < 1200.0 {
+        0.94 + (width - 960.0) / 240.0 * 0.06
+    } else if width < 1800.0 {
+        1.0 + (width - 1200.0) / 600.0 * 0.06
     } else {
-        1.0
+        1.06
     }
 }
 
 /// Scale a chrome or spacing length by the current responsive UI scale factor.
 fn sc(value: f32) -> f32 {
-    (value * UI_SCALE.with(|c| c.get())).round()
+    value * UI_SCALE.with(|c| c.get())
 }
 
 /// Scale an icon with the current UI scale/user zoom, clamped so glyphs stay crisp
@@ -652,7 +652,7 @@ pub fn view(s: &Refect, cx: &mut Cx<Refect>) -> El {
         .h_full()
         .fill(page_bg(p.dark, &p.c))
         .pixels(&dither_background(&p))
-        .motion(motion::GLIDE)
+        .motion(motion::INSTANT)
         .child(dock(s, p))
         .child(hair("dock-hair", p));
     if s.view == Workspace::Settings {
@@ -716,7 +716,7 @@ fn dock(s: &Refect, p: Paint) -> El {
         .pt(sc(13.0))
         .pb(sc(12.0))
         .gap(sc(5.0))
-        .motion(motion::REFLOW)
+        .motion(motion::INSTANT)
         .child(canvas(mark_shape(t.accent)).key("dock-mark").size(sc(21.0), sc(19.0)).a11y_hidden())
         .child(el().key("dock-space").h(7.0))
         .child(dock_button(
@@ -1036,7 +1036,7 @@ fn sidebar(s: &Refect, p: Paint) -> El {
         .key("sidebar")
         .w(sc(SIDEBAR_W))
         .h_full()
-        .motion(motion::GLIDE)
+        .motion(motion::INSTANT)
         .fill(side_fill)
         .linear_gradient(
             std::f32::consts::PI,
@@ -1524,10 +1524,11 @@ fn main_pane(s: &Refect, cx: &mut Cx<Refect>, p: Paint) -> El {
         .h_full()
         .padding(sc(16.0))
         .gap(sc(10.0))
-        .motion(motion::REFLOW);
+        .motion(motion::INSTANT)
+        .width_leads();
     if s.view == Workspace::Create {
         return pane
-            .child(create_bar(s, p).motion(motion::REFLOW))
+            .child(create_bar(s, p).motion(motion::INSTANT))
             .child(
                 create_workspace(s, cx, p)
                     .motion(motion::GLIDE)
@@ -1776,7 +1777,7 @@ fn title_row(s: &Refect, p: Paint) -> El {
         .px(sc(14.0))
         .gap(sc(9.0))
         .center_y()
-        .motion(motion::GLIDE)
+        .motion(motion::INSTANT)
         .width_leads()
         .child(left);
 
@@ -2365,7 +2366,7 @@ fn eq_workspace(s: &Refect, cx: &mut Cx<Refect>, p: Paint) -> El {
         .grow(1.0)
         .min_h(0.0)
         .gap(sc(10.0))
-        .motion(motion::REFLOW)
+        .motion(motion::INSTANT)
         .child(curve_card(s, cx, p))
         .child(faders_card(s, p))
         .child(apps_card(s, p))
@@ -2601,66 +2602,66 @@ fn curve_shape(preset: &Preset, selected: usize, w: f32, h: f32, p: Paint, show_
         }
         k
     };
-    let (norm_x, dbs): (Vec<f32>, Vec<f32>) = CURVE_CACHE.with(|cache| {
-        if let Some((cached, nx, db)) = cache.borrow().as_ref() {
-            if *cached == curve_key {
-                return (nx.clone(), db.clone());
-            }
+    shape = CURVE_CACHE.with(|cache| {
+        let mut slot = cache.borrow_mut();
+        let hit = slot.as_ref().is_some_and(|(cached, _, _)| *cached == curve_key);
+        if !hit {
+            let n = 720;
+            let freqs: Vec<f32> = (0..n)
+                .map(|i| FREQ_RANGE.0 * (FREQ_RANGE.1 / FREQ_RANGE.0).powf(i as f32 / (n - 1) as f32))
+                .collect();
+            let dbs = response(preset, &freqs, refect_audio::SAMPLE_RATE as f32);
+            let nx: Vec<f32> = freqs.iter().map(|&f| freq_to_norm(f)).collect();
+            *slot = Some((curve_key, nx, dbs));
         }
-        let n = 720;
-        let freqs: Vec<f32> = (0..n)
-            .map(|i| FREQ_RANGE.0 * (FREQ_RANGE.1 / FREQ_RANGE.0).powf(i as f32 / (n - 1) as f32))
+        let (_, norm_x, dbs) = slot.as_ref().unwrap();
+        let pts: Vec<[f32; 2]> = norm_x
+            .iter()
+            .zip(dbs.iter())
+            .map(|(&xn, &db)| [xn * w, y_of(db, h)])
             .collect();
-        let dbs = response(preset, &freqs, refect_audio::SAMPLE_RATE as f32);
-        let nx: Vec<f32> = freqs.iter().map(|&f| freq_to_norm(f)).collect();
-        *cache.borrow_mut() = Some((curve_key, nx.clone(), dbs.clone()));
-        (nx, dbs)
-    });
-    let pts: Vec<[f32; 2]> = norm_x
-        .iter()
-        .zip(dbs.iter())
-        .map(|(&xn, &db)| [xn * w, y_of(db, h)])
-        .collect();
-    if fill_curve {
-        // Split the area under the curve by sign: boosts get a stronger wash than cuts.
-        let n = dbs.len();
-        let mut start = 0usize;
-        while start < n {
-            let positive = dbs[start] >= 0.0;
-            let mut run: Vec<[f32; 2]> = Vec::new();
-            let first_x = if start > 0 && ((dbs[start - 1] >= 0.0) != positive) {
-                let denom = dbs[start] - dbs[start - 1];
-                let f = if denom.abs() < 1e-6 { 0.0 } else { (-dbs[start - 1] / denom).clamp(0.0, 1.0) };
-                let x = pts[start - 1][0] + f * (pts[start][0] - pts[start - 1][0]);
-                run.push([x, zero]);
-                x
-            } else {
-                run.push(pts[start]);
-                pts[start][0]
-            };
-            let mut end = start + 1;
-            while end < n && (dbs[end] >= 0.0) == positive {
-                run.push(pts[end]);
-                end += 1;
+        if fill_curve {
+            // Split the area under the curve by sign: boosts get a stronger wash than cuts.
+            let n = dbs.len();
+            let mut start = 0usize;
+            while start < n {
+                let positive = dbs[start] >= 0.0;
+                let mut run: Vec<[f32; 2]> = Vec::new();
+                let first_x = if start > 0 && ((dbs[start - 1] >= 0.0) != positive) {
+                    let denom = dbs[start] - dbs[start - 1];
+                    let f = if denom.abs() < 1e-6 { 0.0 } else { (-dbs[start - 1] / denom).clamp(0.0, 1.0) };
+                    let x = pts[start - 1][0] + f * (pts[start][0] - pts[start - 1][0]);
+                    run.push([x, zero]);
+                    x
+                } else {
+                    run.push(pts[start]);
+                    pts[start][0]
+                };
+                let mut end = start + 1;
+                while end < n && (dbs[end] >= 0.0) == positive {
+                    run.push(pts[end]);
+                    end += 1;
+                }
+                let last_x = if end < n {
+                    let denom = dbs[end] - dbs[end - 1];
+                    let f = if denom.abs() < 1e-6 { 0.0 } else { (-dbs[end - 1] / denom).clamp(0.0, 1.0) };
+                    let x = pts[end - 1][0] + f * (pts[end][0] - pts[end - 1][0]);
+                    run.push([x, zero]);
+                    x
+                } else {
+                    pts[n - 1][0]
+                };
+                if last_x > first_x + 0.01 {
+                    run.push([last_x, zero]);
+                    run.push([first_x, zero]);
+                    shape = shape.fill(run, t.accent.alpha(if positive { 0.13 } else { 0.06 }));
+                }
+                start = end;
             }
-            let last_x = if end < n {
-                let denom = dbs[end] - dbs[end - 1];
-                let f = if denom.abs() < 1e-6 { 0.0 } else { (-dbs[end - 1] / denom).clamp(0.0, 1.0) };
-                let x = pts[end - 1][0] + f * (pts[end][0] - pts[end - 1][0]);
-                run.push([x, zero]);
-                x
-            } else {
-                pts[n - 1][0]
-            };
-            if last_x > first_x + 0.01 {
-                run.push([last_x, zero]);
-                run.push([first_x, zero]);
-                shape = shape.fill(run, t.accent.alpha(if positive { 0.13 } else { 0.06 }));
-            }
-            start = end;
         }
-    }
-    shape.stroke(pts, 1.15, t.accent)
+        shape.stroke(pts, 1.15, t.accent)
+    });
+    shape
 }
 
 fn spectrum_strip(s: &Refect, cx: &mut Cx<Refect>, p: Paint) -> El {
@@ -3822,7 +3823,7 @@ fn settings_pane(s: &Refect, p: Paint) -> El {
                 .px(sc(28.0))
                 .pt(sc(24.0))
                 .pb(sc(18.0))
-                .motion(motion::REFLOW)
+                .motion(motion::INSTANT)
                 .child(settings_header(p))
                 .child(settings_body(s, p)),
         )

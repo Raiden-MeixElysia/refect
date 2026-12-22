@@ -269,11 +269,11 @@ impl Refect {
                     let started = std::time::Instant::now();
                     loop {
                         if changes.load(std::sync::atomic::Ordering::Relaxed) != seen
-                            || started.elapsed() >= Duration::from_millis(750)
+                            || started.elapsed() >= Duration::from_secs(5)
                         {
                             break;
                         }
-                        std::thread::sleep(Duration::from_millis(30));
+                        std::thread::sleep(Duration::from_millis(80));
                     }
                 });
             let handle = Handle::spawn();
@@ -1503,7 +1503,7 @@ fn poll(s: &mut Refect, t: f64, tx: &mut Tx) -> bool {
             // 30 fps while audio is active keeps spectrum bars fluid without starving input
             // or rebuilding the full view tree at 60+ fps.
             let peak = s.spectrum.iter().copied().fold(0.0f32, f32::max);
-            let ms = if peak > 0.002 { 33 } else { 120 };
+            let ms = if peak > 0.002 { 33 } else { 250 };
             tx.wake_after(Duration::from_millis(ms));
         }
         _ => {}

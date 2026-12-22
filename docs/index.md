@@ -8,6 +8,8 @@ description: Build, use and customize Refect.
 
 Refect is a 10-band parametric equalizer for PipeWire. This site is the user and developer manual for the desktop app, preset files, `refect-cli`, and the Omarchy panel plugin.
 
+The preset library combines local saved presets with an optional online OPRA catalog. It searches more than 12,000 community headphone profiles and loads results in batches, so a large library stays quick to browse.
+
 ![Refect equalizer](images/eq.png)
 
 ## Get started

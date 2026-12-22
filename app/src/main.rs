@@ -209,6 +209,9 @@ pub struct Refect {
     pub online_catalog_loaded: bool,
     pub online_catalog_loading: bool,
     pub online_catalog_error: Option<String>,
+    /// Number of online results to render in the library; grow in batches to keep large
+    /// catalogs responsive while letting the user browse beyond the first screen.
+    pub online_catalog_limit: usize,
     online_catalog_rx: Option<std::sync::mpsc::Receiver<Result<Vec<OnlineCatalogEntry>, String>>>,
     online_download_rx: Option<std::sync::mpsc::Receiver<Result<Preset, String>>>,
     pub online_download_name: Option<String>,
@@ -413,6 +416,7 @@ impl Refect {
             online_catalog_loaded: false,
             online_catalog_loading: false,
             online_catalog_error: None,
+            online_catalog_limit: 100,
             online_catalog_rx: None,
             online_download_rx: None,
             online_download_name: None,
@@ -680,7 +684,12 @@ impl Refect {
     pub fn refresh_online_catalog(&mut self) {
         self.online_catalog_loaded = false;
         self.online_catalog_error = None;
+        self.online_catalog_limit = 100;
         self.start_online_catalog();
+    }
+
+    pub fn show_more_online_catalog(&mut self) {
+        self.online_catalog_limit = self.online_catalog_limit.saturating_add(100);
     }
 
     pub(crate) fn download_online_preset(&mut self, row: OnlineCatalogEntry) {

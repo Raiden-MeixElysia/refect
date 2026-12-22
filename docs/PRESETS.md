@@ -8,6 +8,8 @@ The **Preset library** lists bundled AutoEQ presets. Choose **Install** to add a
 
 The app includes a small built-in starter set and a downloadable community catalog hosted in this GitHub repository. The catalog currently contains **12,594 headphone and in-ear EQ profiles across 6,230 products**. The app fetches the searchable name/attribution index when you open Preset library; choosing **Install** downloads only that profile file. The downloaded preset is saved under `My presets`, where it can be selected, edited, copied or removed. The full catalog is not compiled into the desktop app.
 
+The library shows how many built-in presets you have installed, without counting the presets you have not chosen. Community results appear in batches of 100 to keep the interface responsive. Scroll to the end of the current batch and choose **Load 100 more** to keep browsing; use search to narrow the full online index by product, brand, creator or measurement details. Installing a community preset adds it to `My presets` and the installed copy can be removed from the same row.
+
 The catalog is generated from OPRA's product and EQ database. Each profile carries its creator, measurement/details text, source record and license metadata. OPRA data is CC BY-SA 4.0; the catalog export and its repository documentation retain those attribution terms. The catalog source and generator are in [`catalog/opra/`](../catalog/opra/README.md) and [`scripts/import_opra.py`](../scripts/import_opra.py).
 
 ## Create a preset
@@ -25,7 +27,7 @@ Keep headphone corrections separate from listening-style presets. A correction s
 
 Each band has a filter type, center frequency, gain and Q. Use the graph to move a band point for frequency and gain. The band inspector exposes exact values and filter type. Faders provide a quick gain view across preamp and the 10 nominal frequency positions. You can switch to the **Bands** tab for a table view and select a row to inspect/edit that band.
 
-The creator supports a starting point, name, JSON import and the EQ values above. Descriptions, authorship and categories are not yet fields in saved Refect JSON.
+The creator supports a starting point, name, JSON import and the EQ values above. Descriptions, authorship and categories are not yet fields in saved Refect JSON. Community downloads keep the creator in the preset name and show creator plus measurement details in the online library.
 
 ## Edit and revert
 
@@ -55,5 +57,7 @@ Supported imports are Refect preset JSON, EasyEffects equalizer JSON, and AutoEQ
 ## Online sources and attribution
 
 OPRA is a community-maintained headphone EQ database. Its generated database has product and EQ records, and its maintainers ask clients to use/cache their published data endpoint rather than repeatedly fetch individual GitHub records. Refect's mirror contains the exported profile files and a compact index; keep creator and source metadata with each profile. The UI shows creator and measurement/details next to the profile name.
+
+If the online list does not load, choose **Retry**. Refect caches the catalog index under `$XDG_CACHE_HOME/refect/catalog-index.json` (normally `~/.cache/refect/catalog-index.json`) so the names can remain available when GitHub is temporarily unreachable. Installing a profile still needs a network connection unless the app has already downloaded that profile.
 
 Measured headphone correction is model-specific. The current OPRA data covers headphones and earphones; it is not a laptop speaker database. Laptop and room/speaker correction requires measurements for actual hardware and placement. Generic EQs should be labelled as listening-style preferences, not corrections. Jazz, vocal, bass and similar presets are subjective starting points, so Refect keeps them editable and easy to reset. A separate style pack can add those taste-based presets without mixing them with measured product corrections.

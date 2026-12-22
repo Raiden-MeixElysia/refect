@@ -2258,7 +2258,6 @@ fn output_menu(s: &Refect, p: Paint) -> El {
 fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
     let t = p.c;
     let q = s.catalog_query.text.trim().to_lowercase();
-    let total = s.entries.iter().filter(|e| e.group == Group::AutoEq).count();
     let installed = s
         .entries
         .iter()
@@ -2331,7 +2330,7 @@ fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
             .child(action);
         list = list.child(item);
     }
-    let online_cap = if q.is_empty() { 40 } else { 100 };
+    let online_cap = s.online_catalog_limit;
     list = list.child(
         row()
             .key("online-catalog-head")
@@ -2408,8 +2407,19 @@ fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
             .font(ts(10.5, 450.0)).color(t.warn).w_full().wrap());
     }
     if online_matches.len() > online_cap {
-        list = list.child(text(format!("Showing {online_cap} of {} matches. Refine your search to see another group.", online_matches.len()))
-            .font(ts(10.5, 450.0)).color(t.faint).w_full().py(4.0));
+        let remaining = online_matches.len() - online_cap;
+        list = list.child(
+            col()
+                .key("online-catalog-more")
+                .w_full()
+                .gap(4.0)
+                .py(8.0)
+                .child(text(format!("Showing {online_cap} of {} matches · {remaining} more available", online_matches.len()))
+                    .font(ts(10.5, 450.0)).color(t.faint).w_full().align(Align::Center))
+                .child(setting_button("online-catalog-show-more", "Load 100 more", p, |s, _tx| {
+                    s.show_more_online_catalog();
+                }))
+        );
     }
     if shown == 0 && online_matches.is_empty() && !s.online_catalog_loading {
         list = list.child(
@@ -2499,7 +2509,7 @@ fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
                         .border(p.hair, p.accent_line)
                         .center_y()
                         .child(
-                            text(format!("{installed} of {total} installed"))
+                            text(format!("{installed} installed"))
                                 .font(ts(11.0, 550.0))
                                 .color(t.accent)
                                 .a11y_hidden(),

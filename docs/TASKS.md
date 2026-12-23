@@ -305,7 +305,7 @@
   - 已修：宽 780 时「Apps」区域切掉第二个应用的静音按钮；曲线一行的最小高度由 200 改为 216 pt。三个以上应用时该区域内滚动
   - V5：`ely/audio` 只用上 `BypassToggle`，推子、旋钮、音量、下拉来自 `ely/ui`；其余见 A4、A11、T5、T6。`HeadroomIndicator` 不用：自带 LED 条、数码管与标签，与界面规则冲突，削波表也不是旧版功能
   - V7：六张截图的中性色占 96.8% 到 99.9%；设置页的其他颜色是主题色样
-  - V10：除作者原有且未改的 `plugins/othmane.refect/Body.qml`（1043 行）与插件内的多行注释外，都符合；`autoeq_data.rs` 是生成文件，保留来源与许可两行
+  - V10：除 `plugins/othmane.refect/`（与上游 `b1e68a5` 相同：`Body.qml` 1016 行，`cInk` 没有引用，有多行注释）外，都符合；`autoeq_data.rs` 是生成文件，保留来源与许可两行
   - CI 汇总（run 51389316890，本条最终代码）：Linux 与 Windows 通过；macOS 没有分到机器，一步未执行；上一版（run 51378322102）排队 3 次也一样
   - macOS 改在实机补测（macOS 27.2.1，arm64，同一份源码）：五个 crate 的 93 项测试与 `refect-cli` 端到端通过
   - 未测：`core_audio.rs` 的两项真实声音测试，含本条新增的「启动中销毁引擎」；「启动前选了另一个存在的输出」需要两个输出，CI 只有一个；它们需要录音授权，这台 Mac 还没有授权
@@ -321,6 +321,16 @@
   - macOS `hal::list` 与 `string` 核对返回的大小，解决 T3c 第 3 条；只通过编译检查
   - `ely/audio` 的其余候选都不用：`ChannelEq` 固定四段；`GainStaging` 与 `LatencyIndicator` 带数据表、说明文字与告警框，违反界面规则；`InputMonitor` 用于录音；`MuteSoloBar` 需要独奏，Refect 没有
   - V3 逐条（README Features）：均衡与前级、旁路见 T5；自动前级见 T2；输出与应用音量见 T3a 到 T3c；预设库、草稿、导出见 T6；侧栏与抽屉见 T10；设置见 T7；Omarchy 面板与跟随见 T7、T12；CLI 见 T4；更新与托盘见 T11。各条的未测项写在原处
+- [x] T13c 合入上游 `main` 的 `b1e68a5`，否则 PR 有冲突
+  - 移植：Omarchy 面板的两个 QML 文件与上游相同；外观 JSON 增加 `accent_soft`、`accent_wash`、`accent_line`，透明度与上游相同；面板不读 `accent_wash`，保留它是为了与上游的 JSON 一致
+  - 移植：点放大镜即可输入。ELY 的 `SearchField` 没有聚焦接口，组件库只读，改用 `src/search.tsx`，外观照旧；重拍的手册截图逐字节不变
+  - 不移植：光标闪烁由系统输入框负责
+  - 上游的主要改动是旧窗口的整体缩放，新应用没有：`user_scale` 只放大文字，侧栏与控件尺寸不变。NSH 0.10.1 的整窗缩放（`set_ui_scale`）只对嵌入方开放，`setFontScale` 不改长度，ELY 控件尺寸写死在 Rust 里；新窗口没有缩放入口，这个值来自旧设置或控制通道的 `settings` 命令
+  - 文档：README 与 ARCHITECTURE 取本分支；PLUGIN 与 THEMES 用作者原文，删去不再成立的光晕一句，离线配色与栏图标颜色两处由 writer 改写
+  - 界面测试 60 项全过，含新增的「点放大镜后输入、Escape 清空」
+  - 上游插件原有、未改的两处，写进 PR：主按钮用 `accent_text` 配半透明强调色底，按 Vercel 浅色主题的色值算对比度约 1.14:1；点 Open Refect 后，`open` 的应答会覆盖完整状态，栏图标在下次刷新前丢失主题色。都是读代码得出，没有在 Omarchy 上看过
+  - Rust：`refect-core` 与 `refect-cli` 测试通过，含新增的三个颜色；合并后的三平台 CI 在提交后运行
+  - 未测：新面板在 Omarchy 上的真实画面；`plugin-bar.png` 是上游旧图，上游没有更新它
 - [ ] T14 终审通过后，从 fork 的 `elynsh-rewrite` 向 `wixisse/refect` 的 `main` 开 PR；标题与正文由 writer 写，不加署名
 
 ## 验收

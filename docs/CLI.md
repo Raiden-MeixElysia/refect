@@ -100,7 +100,8 @@ The local control channel accepts these JSON requests directly, even though `ref
   "colors": {
     "bg": "#...", "page": "#...", "rail": "#...", "panel": "#...", "panel_hi": "#...",
     "border": "#...", "border_soft": "#...", "text": "#...", "muted": "#...",
-    "faint": "#...", "accent": "#...", "accent_text": "#...", "switch_on": "#...",
+    "faint": "#...", "accent": "#...", "accent_text": "#...",
+    "accent_soft": "#...", "accent_wash": "#...", "accent_line": "#...", "switch_on": "#...",
     "on_knob": "#...", "hover": "#...", "press": "#...", "track": "#...",
     "knob": "#...", "fill_neutral": "#...",
     "ink": "#...", "ok": "#...", "warn": "#...", "err": "#..."

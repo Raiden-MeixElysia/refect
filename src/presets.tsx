@@ -1,9 +1,10 @@
 import { cleanup, computed, effect, List, Picker, signal, Text, untracked, View } from "nsh";
 import { pickSavePath } from "nsh/desktop";
-import { Button, Dialog, Icon, IconButton, SearchField, TextField } from "ely/ui";
+import { Button, Dialog, Icon, IconButton, TextField } from "ely/ui";
 import { copy } from "./copy";
 import { signed } from "./format";
 import { ActionItem, Dropdown, OptionsMenu } from "./menu";
+import { Search } from "./search";
 import { clear, command, message, opened, preview, reject, setPresetList } from "./session";
 import type { Listed, PresetList, Status } from "./session";
 import { deleting } from "./window";
@@ -165,7 +166,7 @@ export function Sidebar(props: { status: Status; drawn: boolean; onBrowse: () =>
           <IconButton glyph={props.drawn ? "close" : "menu"} label={props.drawn ? copy.closeSidebar : copy.hideSidebar} variant="quiet" size="small" onPress={props.onHide} />
         </View>
       </View>
-      <SearchField label={copy.searchPresets} placeholder={copy.searchPresets} clear={copy.clearSearch} variant="quiet" onChange={(e) => query.set(e.value)} onClear={() => query.set("")} />
+      <Search label={copy.searchPresets} value={query()} onChange={(wanted) => query.set(wanted)} />
       <View class="flex-1">
         <List
           class="flex-1"

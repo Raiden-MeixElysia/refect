@@ -1,10 +1,11 @@
 import { appInfo, computed, effect, platform, Scroll, signal, Text, View } from "nsh";
 import type { ViewRef } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
-import { Button, IconButton, SearchField, SegmentedControl, Switch } from "ely/ui";
+import { Button, IconButton, SegmentedControl, Switch } from "ely/ui";
 import { Session } from "refect-native";
 import { copy } from "./copy";
 import { css } from "./look";
+import { Search } from "./search";
 import { clear, clearAutoload, command, failed, linkKey, message, reject, setAutoload, setAutoPreamp, setLook } from "./session";
 import type { Look, Status } from "./session";
 import { narrow } from "./slide";
@@ -112,7 +113,7 @@ function Themes(props: { status: Status }) {
   });
   return (
     <View class="gap-6">
-      <SearchField label={copy.themePlaceholder} placeholder={copy.themePlaceholder} clear={copy.clearSearch} variant="quiet" onChange={(e) => query.set(e.value)} onClear={() => query.set("")} />
+      <Search label={copy.themePlaceholder} value={query()} onChange={(wanted) => query.set(wanted)} />
       <View class="-mx-1.5 flex-row flex-wrap gap-x-4 gap-y-6" role="radiogroup" accessibilityLabel={copy.theme}>
         {found().map((theme) => <ThemeTile theme={theme} chosen={props.status.look.theme_pack === theme.id} />)}
         {found().length === 0 && <Text class="text-sm text-muted-foreground">{copy.themeEmpty}</Text>}

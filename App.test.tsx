@@ -147,6 +147,23 @@ test("the sidebar finds a preset and opens it after the edits made before", asyn
   expect(sent[1].file).toBe("desk-speakers.json");
 });
 
+test("a press on the magnifying glass lets the user type, and Escape empties the search", async () => {
+  const app = await open("./test/Demo.tsx", { ...wide, modules: presets([]) });
+  await app.waitFor("Sennheiser HD 600");
+  await app.press("id:search", { position: { x: 16, y: 16 } });
+  for (const key of ["d", "e", "s", "k"]) await app.keyboard.press(key);
+  await app.waitFor("Desk Speakers");
+  expect(app.shows("Sennheiser HD 600")).toBe(false);
+  await app.keyboard.press("escape");
+  await app.waitFor("Sennheiser HD 600");
+  await app.keyboard.press("d");
+  await app.press("label:Clear search");
+  await app.keyboard.press("h");
+  await app.keyboard.press("d");
+  await app.waitFor("Sennheiser HD 600");
+  expect(app.shows("Desk Speakers")).toBe(false);
+});
+
 test("a saved preset is deleted only once confirmed", async () => {
   const sent: Command[] = [];
   const app = await open("./test/Demo.tsx", { ...wide, modules: presets(sent) });

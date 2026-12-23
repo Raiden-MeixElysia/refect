@@ -60,7 +60,7 @@ Each entry in the theme gallery displays a five-band color strip showing the the
 
 ![Matrix extra theme applied](images/themes-matrix.png)
 
-A named theme replaces the window and plugin color roles: page, panel, raised surfaces, borders, text, controls, accent, and status colors. The desktop window uses flat theme surfaces without glow or gradients. On Linux, the Omarchy plugin header keeps its soft theme-accent glow while reading the same resolved palette from `status.appearance`.
+A named theme replaces the window and plugin color roles: page, panel, raised surfaces, borders, text, controls, accent, and status colors. The desktop window uses flat theme surfaces without glow or gradients. The plugin's bar mark, panel border, accent chips, selected rows and buttons use the same palette roles as the app, so they stay in sync even when the app picks a theme that differs from the Omarchy shell theme.
 
 ## Other appearance controls
 
@@ -83,6 +83,6 @@ A named theme replaces the window and plugin color roles: page, panel, raised su
 - `accent_choice`, `corner`/`corner_factor`, `font`, `text_size`/`text_scale`,
   `user_scale`, `ui_scale`, `reduced_motion`
 - `colors`: resolved hex colors (`bg`, `page`, `rail`, `panel`, `panel_hi`,
-  `border`, `border_soft`, `text`, `muted`, `faint`, `accent`, `accent_text`,
+  `border`, `border_soft`, `text`, `muted`, `faint`, `accent`, `accent_text`, `accent_soft`, `accent_wash`, `accent_line`,
   `switch_on`, `on_knob`, `hover`, `press`, `track`, `knob`, `fill_neutral`,
   `ok`, `warn`, `err`, `ink`)

@@ -266,6 +266,9 @@ pub fn data(settings: &Settings, omarchy: Option<&Omarchy>, around: Surroundings
             "faint": c.faint.qml(),
             "accent": c.accent.qml(),
             "accent_text": c.accent_text.qml(),
+            "accent_soft": c.accent.alpha(0.15).qml(),
+            "accent_wash": c.accent.alpha(0.075).qml(),
+            "accent_line": c.accent.alpha(0.42).qml(),
             "switch_on": c.switch_on.qml(),
             "on_knob": c.on_knob.qml(),
             "hover": c.hover.qml(),
@@ -298,6 +301,15 @@ mod tests {
                 assert_eq!(data["dark"], theme == ThemeMode::Dark);
                 assert!(data["colors"].as_object().unwrap().values().all(|c| c.as_str().unwrap().len() == 9));
             }
+        }
+    }
+
+    #[test]
+    fn the_accent_tints_are_the_accent_made_transparent() {
+        let colors = &data(&Settings::default(), None, AROUND)["colors"];
+        let accent = &colors["accent"].as_str().unwrap()[3..];
+        for (tint, alpha) in [("accent_soft", "26"), ("accent_wash", "13"), ("accent_line", "6b")] {
+            assert_eq!(colors[tint].as_str().unwrap().to_lowercase(), format!("#{alpha}{accent}").to_lowercase());
         }
     }
 

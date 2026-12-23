@@ -46,6 +46,12 @@ Panel {
 
   // Palette, corner radius and font resolved by the running app.
   readonly property var appearance: status && status.appearance ? status.appearance : null
+  // Bar mark and panel border follow the app's resolved palette instead of the
+  // shell's own theme, so they stay in sync when the app selects another theme.
+  readonly property var appColors: appearance && appearance.colors ? appearance.colors : null
+  readonly property color barMarkColor: appColors
+    ? (bypassed ? appColors.err : appColors.accent)
+    : (bypassed && status ? Commons.Color.urgent : root.barForeground)
   readonly property var preset: status && status.preset ? status.preset : null
   readonly property var outputs: status && Array.isArray(status.outputs) ? status.outputs : []
   readonly property bool bypassed: status ? status.bypass === true : false
@@ -219,7 +225,7 @@ Panel {
           anchors.centerIn: parent
           height: Style.space(15)
           width: height * 21 / 19
-          color: root.bypassed && root.status ? Commons.Color.urgent : root.barForeground
+          color: root.barMarkColor
         }
       }
     }
@@ -232,6 +238,9 @@ Panel {
     bar: root.bar
     open: root.opened
     padding: 0
+    borderSpec: root.appColors
+      ? Border.flat(root.appColors.border, Math.max(1, Style.space(1)))
+      : Border.surfaceSpec("popups", "border", Commons.Color.popups.border, Math.max(1, Style.space(2)))
     focusTarget: panel.loadedContent
     readonly property real sides: Border.left(borderSpec) + Border.right(borderSpec)
     readonly property real inner: Math.max(0, Style.cornerRadius - Math.max(Border.left(borderSpec), Border.top(borderSpec)))

@@ -1,7 +1,8 @@
 import { computed, List, signal, Text, untracked, View } from "nsh";
-import { Button, SearchField } from "ely/ui";
+import { Button } from "ely/ui";
 import { Catalog } from "refect-native";
 import { copy } from "./copy";
+import { Search } from "./search";
 import { clear, command, download, message, reject } from "./session";
 import type { Listed, Status } from "./session";
 import { deleting } from "./window";
@@ -108,7 +109,7 @@ export function Library(props: { status: Status; onBack: () => void }) {
         <Text class="flex-1 text-4xl leading-[48px] font-bold text-foreground">{copy.library}</Text>
         <Button label={copy.back} variant="quiet" onPress={props.onBack} />
       </View>
-      <SearchField label={copy.searchLibrary} placeholder={copy.searchLibrary} clear={copy.clearSearch} variant="quiet" size="large" onChange={(e) => search(e.value)} onClear={() => search("")} />
+      <Search large label={copy.searchLibrary} value={query()} onChange={search} />
       <View class="flex-1">
         <List
           class="flex-1"

@@ -1,9 +1,8 @@
 import QtQuick
-import QtQuick.Effects
 import QtQuick.Shapes
 
 // Refect's bar panel, drawn in the compact style of Omarchy's Local AI panel
-// with a soft theme-accent glow behind the header.
+// with flat theme surfaces and no glow or drop shadows.
 // Colours, corner softness and typography follow the running
 // app's resolved appearance; the Vercel palette is the offline fallback.
 // Every length is in Refect panel units, times `u`. The card is laid out at
@@ -47,10 +46,14 @@ FocusScope {
     ? appearance
     : (status && status.appearance && status.appearance.colors ? status.appearance : null)
 
-  function col(key) {
+  function hasCol(key) {
     var c = body.look && body.look.colors ? body.look.colors : null
-    if (c && c[key] !== undefined && c[key] !== null && String(c[key]) !== "") return c[key]
-    return body.fallbackColors[key] || body.fallbackColors.text
+    return !!(c && c[key] !== undefined && c[key] !== null && String(c[key]) !== "")
+  }
+  function col(key) {
+    if (hasCol(key)) return body.look.colors[key]
+    var c = body.fallbackColors[key]
+    return c !== undefined ? c : body.fallbackColors.text
   }
   function rr(v) {
     return Math.max(1, v * body.corner * body.u)
@@ -64,6 +67,12 @@ FocusScope {
   readonly property color cSurfaceHi: col("panel_hi")
   readonly property color cText: col("text")
   readonly property color cAccent: col("accent")
+  readonly property color cAccentText: col("accent_text")
+  // Derived tints fall back to the accent itself for older status snapshots.
+  readonly property color cAccentSoft: hasCol("accent_soft")
+    ? col("accent_soft") : Qt.rgba(cAccent.r, cAccent.g, cAccent.b, 0.15)
+  readonly property color cAccentLine: hasCol("accent_line")
+    ? col("accent_line") : Qt.rgba(cAccent.r, cAccent.g, cAccent.b, 0.42)
   readonly property color cRed: col("err")
   readonly property color cMuted: col("muted")
   readonly property color cFaint: col("faint")
@@ -76,7 +85,6 @@ FocusScope {
   readonly property color cSwitchOn: col("switch_on")
   readonly property color cOnKnob: col("on_knob")
   readonly property color cInk: col("ink")
-  readonly property bool darkTheme: look ? look.dark !== false : true
   readonly property real corner: look ? Math.max(0.2, Number(look.corner_factor) || 1) : 1
   readonly property real textScale: look ? Math.max(0.8, Math.min(1.3, Number(look.text_scale) || 1)) : 1
   readonly property string appFont: look ? String(look.font || "") : ""
@@ -227,9 +235,9 @@ FocusScope {
     height: Math.max(20 * body.u, (13.7 * body.textScale + 5.5) * body.u)
     width: chipRow.implicitWidth + (chip.dot ? 23 : 14) * body.u
     radius: body.rr(5)
-    color: Qt.rgba(body.cAccent.r, body.cAccent.g, body.cAccent.b, 0.14)
+    color: body.cAccentSoft
     border.width: body.hair
-    border.color: Qt.rgba(body.cAccent.r, body.cAccent.g, body.cAccent.b, 0.36)
+    border.color: body.cAccentLine
     Row {
       id: chipRow
       x: 7 * body.u
@@ -406,9 +414,9 @@ FocusScope {
     implicitHeight: 40 * body.u
     radius: body.rr(8)
     color: !interactive ? body.cTrack
-      : btnTap.pressed ? (primary ? Qt.darker(body.cAccent, 1.08) : body.cPress)
-      : btnTap.containsMouse ? (primary ? Qt.lighter(body.cAccent, 1.08) : body.cSurfaceHi)
-      : primary ? body.cAccent : "transparent"
+      : btnTap.pressed ? body.cPress
+      : btnTap.containsMouse ? (primary ? Qt.rgba(body.cAccent.r, body.cAccent.g, body.cAccent.b, 0.24) : body.cHover)
+      : primary ? body.cAccentSoft : "transparent"
     border.width: primary ? 0 : body.hair
     border.color: body.cLine
     opacity: btnTap.pressed ? 0.9 : (interactive ? 1 : 0.5)
@@ -424,7 +432,7 @@ FocusScope {
       text: btn.label
       px: 14
       w: btn.primary ? 600 : 500
-      color: btn.primary ? body.cInk : body.cText
+      color: btn.primary ? body.cAccentText : body.cText
     }
     Tap {
       id: btnTap
@@ -458,32 +466,6 @@ FocusScope {
     color: body.cBg
   }
 
-  Shape {
-    id: ambientGlow
-    x: 0; y: 0
-    width: body.width
-    height: Math.min(body.height, Math.round(250 * body.u))
-    ShapePath {
-      strokeWidth: 0
-      fillGradient: RadialGradient {
-        centerX: ambientGlow.width * 0.80
-        centerY: ambientGlow.height * 0.02
-        centerRadius: Math.max(ambientGlow.width * 0.86, ambientGlow.height * 1.25)
-        focalX: centerX
-        focalY: centerY
-        focalRadius: 0
-        GradientStop { position: 0; color: Qt.rgba(body.cAccent.r, body.cAccent.g, body.cAccent.b, body.darkTheme ? 0.14 : 0.085) }
-        GradientStop { position: 0.55; color: Qt.rgba(body.cAccent.r, body.cAccent.g, body.cAccent.b, body.darkTheme ? 0.0476 : 0.0289) }
-        GradientStop { position: 1; color: Qt.rgba(body.cBg.r, body.cBg.g, body.cBg.b, 0) }
-      }
-      PathRectangle {
-        x: 0; y: 0
-        width: ambientGlow.width
-        height: ambientGlow.height
-      }
-    }
-  }
-
   // ---------------------------------------------------------------- header
 
   Rectangle {
@@ -493,16 +475,7 @@ FocusScope {
     height: 30 * body.u
     width: brandRow.implicitWidth + 22 * body.u
     radius: Math.min(height / 2, body.rr(15))
-    color: Qt.rgba(body.cBg.r, body.cBg.g, body.cBg.b, 0.88)
-    // No outline on the icon container: a soft shadow lifts it off the panel.
-    layer.enabled: true
-    layer.effect: MultiEffect {
-      shadowEnabled: true
-      shadowColor: Qt.rgba(0, 0, 0, 0.62)
-      shadowBlur: 0.55
-      shadowVerticalOffset: 2 * body.u
-      shadowHorizontalOffset: 0
-    }
+    color: body.cBg
 
     Row {
       id: brandRow
@@ -513,7 +486,7 @@ FocusScope {
         anchors.verticalCenter: parent.verticalCenter
         height: 15 * body.u
         width: height * 21 / 19
-        color: body.cText
+        color: body.cAccent
       }
       T {
         anchors.verticalCenter: parent.verticalCenter
@@ -534,16 +507,7 @@ FocusScope {
     width: 64 * body.u
     height: 30 * body.u
     radius: Math.min(height / 2, body.rr(15))
-    color: Qt.rgba(body.cBg.r, body.cBg.g, body.cBg.b, 0.88)
-    // No outline on the icon container: a soft shadow lifts it off the panel.
-    layer.enabled: true
-    layer.effect: MultiEffect {
-      shadowEnabled: true
-      shadowColor: Qt.rgba(0, 0, 0, 0.62)
-      shadowBlur: 0.55
-      shadowVerticalOffset: 2 * body.u
-      shadowHorizontalOffset: 0
-    }
+    color: body.cBg
 
     Row {
       anchors.centerIn: parent
@@ -692,9 +656,16 @@ FocusScope {
             width: ListView.view.width
             height: body.presetRowH
             radius: body.rr(6)
-            color: active ? body.cSurface
-              : prowTap.containsMouse && body.interactive ? body.cHover
-              : "transparent"
+            color: prowTap.containsMouse && body.interactive ? body.cHover : "transparent"
+            Rectangle {
+              visible: prow.active
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              width: 3 * body.u
+              height: 22 * body.u
+              radius: width / 2
+              color: body.cAccent
+            }
             scale: prowTap.pressed ? 0.985 : 1.0
             Behavior on color { ColorAnimation { duration: body.reduceMotion ? 0 : 140 } }
             Behavior on scale {
@@ -872,9 +843,11 @@ FocusScope {
             width: ListView.view.width
             height: body.outputRowH
             radius: body.rr(6)
-            color: orow.modelData.selected === true ? body.cSurface
+            color: orow.modelData.selected === true ? body.cSurfaceHi
               : orowTap.containsMouse && body.interactive ? body.cHover
               : "transparent"
+            border.width: orow.modelData.selected === true ? body.hair : 0
+            border.color: body.cLine
             scale: orowTap.pressed ? 0.985 : 1.0
             Behavior on color { ColorAnimation { duration: body.reduceMotion ? 0 : 140 } }
             Behavior on scale {

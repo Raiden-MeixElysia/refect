@@ -7,4 +7,7 @@ license.workspace = true
 
 [dependencies]
 nsh-core = "0.10.1"
+refect-audio = { path = "../../crates/refect-audio" }
+refect-core = { path = "../../crates/refect-core" }
 refect-dsp = { path = "../../crates/refect-dsp" }
+serde_json = { workspace = true }

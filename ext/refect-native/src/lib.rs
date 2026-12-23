@@ -1,7 +1,15 @@
-//! Refect's equalizer math and presets, as the `refect-native` module its TSX imports.
+//! Refect's equalizer math and its running session, as the `refect-native` module its TSX imports.
+
+pub mod commands;
+pub mod session;
 
 use nsh_core::prelude::*;
+use refect_core::appearance::Surroundings;
+use refect_core::paths;
+use refect_core::state::State;
 use refect_dsp::{Band, BandKind, Preset, SAMPLE_RATE, response};
+use session::Running;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Reads frequency, gain, Q and kind index per band, and rejects a partial band or an unknown kind.
 fn read_bands(values: &[f64]) -> Result<Vec<Band>, String> {
@@ -34,9 +42,47 @@ impl Equalizer {
     }
 }
 
+static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
+
+fn running() -> MutexGuard<'static, Option<Running>> {
+    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The equalizer behind the window: audio engine, presets, `refect-cli` and the Omarchy panel.
+#[module]
+pub struct Session;
+
+#[module]
+impl Session {
+    /// Starts equalizing the system's audio, once.
+    pub fn start(system_dark: bool, reduced_motion: bool) -> Result<(), String> {
+        let mut running = running();
+        if running.is_none() {
+            let around = Surroundings { system_dark, reduced_motion };
+            let mirror = paths::cache_dir()?.join("status.json");
+            let session = session::Session::new(State::open(paths::config_dir()?), mirror, around);
+            *running = Some(Running::start(session, true)?);
+        }
+        Ok(())
+    }
+
+    /// Tells the session how the desktop looks now.
+    pub fn surroundings(system_dark: bool, reduced_motion: bool) {
+        if let Some(running) = &*running() {
+            running.surroundings(Surroundings { system_dark, reduced_motion });
+        }
+    }
+
+    /// Gives the system its sound back. Not `async`: a quitting app waits only 200 ms for promises.
+    pub fn stop() {
+        drop(running().take());
+    }
+}
+
 #[native_module("refect-native")]
 fn native(registry: &mut Registry) {
     registry.module::<Equalizer>();
+    registry.module::<Session>();
 }
 
 #[cfg(test)]

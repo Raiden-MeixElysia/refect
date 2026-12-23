@@ -94,7 +94,30 @@
 
 ### 3 IPC 与 CLI
 
-- [ ] T4 本地控制通道跨平台：Unix socket 与 Windows named pipe；`refect-cli` 命令与 JSON 格式不变；`status.json` 镜像与 `appearance` JSON 不变；Omarchy 插件继续可用
+- [!] T4 本地控制通道跨平台：Unix socket 与 Windows named pipe；`refect-cli` 命令与 JSON 格式不变；`status.json` 镜像与 `appearance` JSON 不变；Omarchy 插件继续可用
+  - 通道在 `refect-core` 的 `control.rs`，应用与 CLI 共用；Windows 管道名含用户 SID，只允许该用户访问，拒绝远程连接
+  - 会话线程独占状态机与引擎；`status.json` 字段与旧版相同，由 `tests/session.rs` 核对
+  - 自动切换只在系统默认输出变化或播放流被移动时跟随；旧逻辑每次都跟随，在 macOS 上会撤销手选的设备
+  - 早于用户操作的快照只忽略被改的部分：选过输出则不决定输出，改过应用则保留应用列表；其余照常采用
+  - Linux 的 `change_watcher` 不再计入 `pactl` 自身的客户端事件，否则每次读取都会触发下一次读取
+  - 假设：新界面不按窗口大小缩放，`ui_scale` 等于 `user_scale`；插件不读取该字段
+  - 当前问题写日志，并进入状态 JSON 的 `error`，按 `PARTS` 的固定顺序取最重要的一条；预设、关联、主题的错误在每次命令和读取后按现状重算；界面显示归 T5
+  - 命令不等首次读到输出；用户先选或改过预设时，首个输出不再打开关联预设
+  - 超过应答时限或正在停止时，会话线程不执行命令并返回错误；客户端超时的提示说明命令可能仍会生效
+  - 切换输出失败后，等快照有变化再重试
+  - 手选输出后，被外部移走的播放流会移回所选输出
+  - 退出清理用同步的 `Session.stop`：NSH 只等异步监听器 200 ms，但会等同步调用返回；`atexit` 在 Windows 上不执行，因为 Rust 直接调用 `ExitProcess`
+  - 本机实测：清理人为延长 1.5 秒，关闭窗口后静音仍恢复；macOS 与 Linux 的窗口退出未测
+  - 文档里的 Windows 通道说明归 T12
+  - CI run 51277070414 三平台通过：真实 `refect-cli` 驱动会话；46 套主题、默认配色与 Omarchy 的外观 JSON 与旧界面逐项相同
+  - 本机真实窗口与真实音频：引擎运行、CLI 编辑与旁路、镜像同步、关闭窗口后恢复静音状态均通过；此时只有一个可选输出，切换未测
+  - Omarchy 插件未在真机运行；依据是它读取的字段与命令未变
+  - 未解决（第 3 轮复审）：
+    1. `control.rs`：Windows 客户端连上后不发完整请求，停止会话后其线程仍占用管道，同一进程再次启动会话会报地址占用。第 2 轮已提出，漏改
+    2. `commands.rs`：`kept` 在命令校验前设置，失败的预设命令也会阻止首个输出打开关联预设
+    3. `commands.rs`：命令失败时不执行 `check_state`，`rescan` 失败后立即查询 `status`，错误仍是旧的
+    4. `session.rs`：自动切换失败后仍记为已跟随，下一次无关的快照变化会选回旧输出并清除错误，不重试新输出
+    5. `session.rs`：macOS 切换输出后，应用的 `sink` 仍是旧值，下一次快照前误报 `routed: false`
 
 ### 4 界面
 

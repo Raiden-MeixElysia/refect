@@ -124,3 +124,17 @@ fn a_lost_server_is_reported() {
     let error = Handle::spawn().status().error.unwrap();
     assert!(error.starts_with("Could not list outputs and apps: "), "{error}");
 }
+
+#[test]
+#[ignore = "needs a PipeWire session"]
+fn looking_is_not_a_change() {
+    let changes = system::change_watcher();
+    std::thread::sleep(Duration::from_secs(1));
+    let before = changes.load(std::sync::atomic::Ordering::Relaxed);
+    for _ in 0..10 {
+        system::snapshot().unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let counted = changes.load(std::sync::atomic::Ordering::Relaxed) - before;
+    assert!(counted < 5, "10 looks counted as {counted} changes");
+}

@@ -5,7 +5,7 @@ use crate::devices::{AppStream, OutputDevice, Snapshot, app_failed, settle, unre
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -21,31 +21,40 @@ pub fn change_watcher() -> Arc<AtomicU64> {
         .get_or_init(|| {
             let generation = Arc::new(AtomicU64::new(1));
             let g = generation.clone();
-            let _ = thread::Builder::new().name("refect-audio-watch".into()).spawn(move || loop {
-                let spawned = Command::new("pactl")
-                    .arg("subscribe")
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::null())
-                    .spawn();
-                let Ok(mut child) = spawned else {
-                    thread::sleep(Duration::from_secs(1));
-                    continue;
-                };
-                if let Some(stdout) = child.stdout.take() {
-                    for line in BufReader::new(stdout).lines() {
-                        if line.is_err() {
-                            break;
-                        }
-                        g.fetch_add(1, Ordering::Relaxed);
+            let watching = thread::Builder::new().name("refect-audio-watch".into()).spawn(move || {
+                let mut logged = String::new();
+                loop {
+                    let ended = count_changes(&g).map_or_else(|e| e.to_string(), |status| format!("pactl subscribe ended with {status}"));
+                    if ended != logged {
+                        eprintln!("refect: audio changes are not reported: {ended}");
+                        logged = ended;
                     }
+                    thread::sleep(Duration::from_secs(1));
                 }
-                let _ = child.kill();
-                let _ = child.wait();
-                thread::sleep(Duration::from_millis(500));
             });
+            if let Err(e) = watching {
+                eprintln!("refect: audio changes are not reported: {e}");
+            }
             generation
         })
         .clone()
+}
+
+/// Counts changes until the subscription ends.
+fn count_changes(changes: &AtomicU64) -> std::io::Result<ExitStatus> {
+    let mut child = Command::new("pactl").arg("subscribe").env("LC_ALL", "C").stdout(Stdio::piped()).spawn()?;
+    let read = child.stdout.take().into_iter().flat_map(|stdout| BufReader::new(stdout).lines()).try_for_each(|line| {
+        // Every `pactl` call is itself a client event.
+        if !line?.contains(" on client ") {
+            changes.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    });
+    if read.is_err() {
+        child.kill()?;
+    }
+    let status = child.wait()?;
+    read.map(|()| status)
 }
 
 pub fn pactl(args: &[&str]) -> Result<String, String> {

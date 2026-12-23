@@ -1,0 +1,313 @@
+//! What `refect-cli` and the Omarchy panel can ask, and the JSON they get back.
+
+use crate::session::Session;
+use refect_audio::{AppStream, Snapshot};
+use refect_core::presets::{BANDS, Entry, Group};
+use refect_dsp::BandKind;
+use serde_json::{Value, json};
+
+fn kind_key(kind: BandKind) -> &'static str {
+    match kind {
+        BandKind::Off => "off",
+        BandKind::Peaking => "bell",
+        BandKind::LowShelf => "lo-shelf",
+        BandKind::HighShelf => "hi-shelf",
+        BandKind::LowPass => "lo-pass",
+        BandKind::HighPass => "hi-pass",
+        BandKind::BandPass => "bandpass",
+        BandKind::Notch => "notch",
+        BandKind::AllPass => "allpass",
+    }
+}
+
+/// Whether Refect equalizes this app: Linux moves it into its own sink.
+#[cfg(target_os = "linux")]
+fn is_routed(app: &AppStream, _: &Snapshot) -> bool {
+    app.sink == refect_audio::SINK_NAME
+}
+
+/// Whether Refect equalizes this app: Windows captures the default output.
+#[cfg(windows)]
+fn is_routed(app: &AppStream, snapshot: &Snapshot) -> bool {
+    app.sink == snapshot.default_sink
+}
+
+/// Whether Refect equalizes this app: macOS taps every app while it plays.
+#[cfg(target_os = "macos")]
+fn is_routed(app: &AppStream, snapshot: &Snapshot) -> bool {
+    snapshot.playback_sink.as_ref() == Some(&app.sink)
+}
+
+pub fn status(s: &Session) -> Value {
+    let (state, snapshot) = (&s.state, &s.snapshot);
+    let (settings, preset, current) = (state.settings(), state.preset(), state.current());
+    let selected = s.output();
+    let label = snapshot.outputs.iter().find(|o| o.name == selected).map_or(&selected, |o| &o.label);
+    let engine = match s.status().map(|status| status.state) {
+        Some(0) => "starting",
+        Some(1) => "running",
+        Some(_) => "error",
+        None => "disabled",
+    };
+    let bands = preset.bands.iter().enumerate().map(|(i, b)| {
+        json!({
+            "index": i + 1,
+            "freq": b.freq,
+            "gain": b.gain,
+            "q": b.q,
+            "kind": b.kind.label(),
+            "kind_key": kind_key(b.kind),
+            "on": b.kind != BandKind::Off,
+        })
+    });
+    let outputs = snapshot.outputs.iter().enumerate().map(|(i, o)| {
+        json!({
+            "index": i + 1,
+            "name": o.name,
+            "label": o.label,
+            "detail": o.detail,
+            "running": o.running,
+            "selected": o.name == selected,
+        })
+    });
+    let apps = snapshot.apps.iter().map(|a| {
+        json!({
+            "id": a.id,
+            "name": a.name,
+            "detail": a.detail,
+            "volume": a.volume,
+            "mute": a.mute,
+            "sink": a.sink,
+            "routed": is_routed(a, snapshot),
+        })
+    });
+    let library = state.entries().iter().enumerate().filter(|(_, e)| state.is_installed(e)).map(|(i, e)| {
+        json!({
+            "index": i,
+            "name": e.preset.name,
+            "group": e.group.title(),
+            "group_key": e.group.key(),
+            "active": current == Some(i),
+            "modified": state.is_modified(i),
+        })
+    });
+    json!({
+        "engine": engine,
+        "error": s.problem(),
+        "underruns": s.status().map_or(0, |status| status.underruns),
+        "bypass": state.bypass(),
+        "auto_preamp": settings.auto_preamp,
+        "autoload": settings.autoload,
+        "auto_output": settings.auto_output,
+        "preset_list": {
+            "filter": settings.preset_filter,
+            "sort": settings.preset_sort,
+            "compact": settings.preset_compact,
+        },
+        "output": selected,
+        "output_label": label,
+        "preset": {
+            "name": preset.name,
+            "group": current.map_or("Custom", |i| state.entries()[i].group.title()),
+            "current": current,
+            "modified": current.is_some_and(|i| state.is_modified(i)),
+            "preamp": preset.preamp,
+            "bands": bands.collect::<Vec<_>>(),
+        },
+        "outputs": outputs.collect::<Vec<_>>(),
+        "apps": apps.collect::<Vec<_>>(),
+        "library": library.collect::<Vec<_>>(),
+        "appearance": s.appearance(),
+    })
+}
+
+fn catalog(s: &Session) -> Value {
+    let state = &s.state;
+    let bundled = state.entries().iter().enumerate().filter(|(_, e)| e.group == Group::AutoEq);
+    let presets = bundled.map(|(i, e)| {
+        json!({"index": i, "name": e.preset.name, "installed": state.is_installed(e), "modified": state.is_modified(i)})
+    });
+    json!({"presets": presets.collect::<Vec<_>>()})
+}
+
+/// The one listed preset with this name, or whose name contains it.
+fn find(entries: &[Entry], query: &str, listed: impl Fn(&Entry) -> bool) -> Result<Option<usize>, String> {
+    if query.is_empty() {
+        return Err("preset name is required".into());
+    }
+    let listed = || entries.iter().enumerate().filter(|(_, e)| listed(e));
+    if let Some((i, _)) = listed().find(|(_, e)| e.preset.name.eq_ignore_ascii_case(query)) {
+        return Ok(Some(i));
+    }
+    let needle = query.to_lowercase();
+    let hits: Vec<_> = listed().filter(|(_, e)| e.preset.name.to_lowercase().contains(&needle)).collect();
+    if hits.len() > 1 {
+        let names: Vec<&str> = hits.iter().take(6).map(|(_, e)| e.preset.name.as_str()).collect();
+        return Err(format!("ambiguous preset \"{query}\": {}", names.join(", ")));
+    }
+    Ok(hits.first().map(|(i, _)| *i))
+}
+
+fn find_installed(s: &Session, query: &str) -> Result<usize, String> {
+    let entries = s.state.entries();
+    if let Some(i) = find(entries, query, |e| s.state.is_installed(e))? {
+        return Ok(i);
+    }
+    let needle = query.to_lowercase();
+    Err(if entries.iter().any(|e| e.preset.name.to_lowercase().contains(&needle)) {
+        format!("preset \"{query}\" is not installed; run `refect-cli install \"{query}\"` first")
+    } else {
+        format!("no preset matching \"{query}\"")
+    })
+}
+
+fn find_output(s: &Session, query: &str) -> Result<usize, String> {
+    if query.is_empty() {
+        return Err("output name is required".into());
+    }
+    let outputs = &s.snapshot.outputs;
+    let named = |o: &refect_audio::OutputDevice| [&o.name, &o.label, &o.detail].iter().any(|text| text.eq_ignore_ascii_case(query));
+    if let Some(i) = outputs.iter().position(named) {
+        return Ok(i);
+    }
+    match query.parse::<usize>() {
+        Ok(n) if (1..=outputs.len()).contains(&n) => Ok(n - 1),
+        Ok(n) => Err(format!("no output numbered {n}")),
+        Err(_) => Err(format!("no output matching \"{query}\"")),
+    }
+}
+
+fn find_app(s: &Session, command: &Value) -> Result<usize, String> {
+    let id = command["id"].as_u64().ok_or("app stream id is required")?;
+    s.snapshot.apps.iter().position(|a| u64::from(a.id) == id).ok_or_else(|| format!("no app stream with id {id}"))
+}
+
+fn edit_band(s: &mut Session, command: &Value) -> Result<(), String> {
+    let index = command["index"].as_u64().ok_or("band index (1-10) is required")?;
+    if !(1..=BANDS as u64).contains(&index) {
+        return Err(format!("band index must be between 1 and {BANDS}"));
+    }
+    let number = |key: &str| command[key].as_f64().map(|v| v as f32);
+    let (freq, gain, q) = (number("freq"), number("gain"), number("q"));
+    let kind = command["kind"].as_str().map(|k| BandKind::from_label(k).ok_or_else(|| format!("unknown filter type \"{k}\""))).transpose()?;
+    if freq.is_none() && gain.is_none() && q.is_none() && kind.is_none() {
+        return Err("give at least one of freq, gain, q or kind".into());
+    }
+    if [freq, gain, q].iter().flatten().any(|v| !v.is_finite()) {
+        return Err("band values must be finite numbers".into());
+    }
+    s.state.edit_band(index as usize - 1, |b| {
+        b.freq = freq.unwrap_or(b.freq);
+        b.gain = gain.unwrap_or(b.gain);
+        b.q = q.unwrap_or(b.q);
+        b.kind = kind.unwrap_or(b.kind);
+    });
+    Ok(())
+}
+
+fn change(s: &mut Session, name: &str, command: &Value) -> Result<(), String> {
+    if matches!(name, "select" | "reset" | "revert" | "preamp" | "band" | "save") {
+        s.keep_preset();
+    }
+    let text = |key: &str| command[key].as_str().unwrap_or("").trim();
+    let on = command["on"].as_bool();
+    match name {
+        "install" | "uninstall" | "remove" => {
+            let query = text("name");
+            let i = find(s.state.entries(), query, |e| e.group == Group::AutoEq)?
+                .ok_or_else(|| format!("no bundled preset matching \"{query}\""))?;
+            let target = s.state.entries()[i].preset.name.clone();
+            s.state.set_installed(&target, name == "install")
+        }
+        "rescan" => s.state.rescan(),
+        "select" => {
+            let i = find_installed(s, text("name"))?;
+            s.state.select(i);
+            Ok(())
+        }
+        "bypass" => {
+            s.state.set_bypass(on.unwrap_or(!s.state.bypass()));
+            Ok(())
+        }
+        "auto-preamp" => s.state.set_auto_preamp(on.unwrap_or(!s.state.settings().auto_preamp)),
+        "autoload" if command["clear"] == true => s.state.clear_autoload(),
+        "autoload" => {
+            let query = text("preset");
+            let linked = if command["off"] == true {
+                None
+            } else if query.eq_ignore_ascii_case("flat") {
+                Some("Flat".to_string())
+            } else {
+                let i = find_installed(s, query)?;
+                Some(s.state.entries()[i].preset.name.clone())
+            };
+            let output = s.output();
+            s.state.set_autoload(&output, linked.as_deref())
+        }
+        "reset" | "revert" => {
+            let i = match text("name") {
+                "" => s.state.current().ok_or("no preset is selected to reset")?,
+                query => find_installed(s, query)?,
+            };
+            s.state.revert(i);
+            Ok(())
+        }
+        "preamp" => {
+            let db = command["db"].as_f64().filter(|v| v.is_finite()).ok_or("preamp db must be a finite number")?;
+            s.state.set_preamp(db as f32)
+        }
+        "band" => edit_band(s, command),
+        "save" => match text("name") {
+            "" if s.state.current().is_some_and(|i| s.state.entries()[i].group == Group::Saved) => s.state.save_changes(),
+            "" => Err("a name is required to save a new preset".into()),
+            given => s.state.save_as(given),
+        },
+        "auto-output" => {
+            let on = on.unwrap_or(!s.state.settings().auto_output);
+            s.state.change_settings(|settings| settings.auto_output = on)?;
+            s.follow_again();
+            Ok(())
+        }
+        "output" if command["next"] == true => {
+            let count = s.snapshot.outputs.len();
+            if count < 2 {
+                return Ok(());
+            }
+            let output = s.output();
+            let current = s.snapshot.outputs.iter().position(|o| o.name == output).unwrap_or(count - 1);
+            s.switch_output((current + 1) % count)
+        }
+        "output" => {
+            let i = find_output(s, text("name"))?;
+            s.switch_output(i)
+        }
+        "app-mute" => {
+            let i = find_app(s, command)?;
+            let mute = command["mute"].as_bool().unwrap_or(!s.snapshot.apps[i].mute);
+            s.set_app_mute(i, mute)
+        }
+        "app-volume" => {
+            let volume = command["volume"].as_f64().filter(|v| v.is_finite()).ok_or("volume must be a finite number between 0 and 1")?;
+            let i = find_app(s, command)?;
+            s.set_app_volume(i, volume.clamp(0.0, 1.0) as f32)
+        }
+        other => Err(format!("unknown command \"{other}\"")),
+    }
+}
+
+pub fn answer(s: &mut Session, command: &Value) -> Value {
+    let data = match command["cmd"].as_str().unwrap_or("") {
+        "ping" => Ok(json!({"pong": true})),
+        "appearance" => Ok(s.appearance()),
+        "status" => Ok(status(s)),
+        "catalog" => Ok(catalog(s)),
+        name => change(s, name, command).map(|()| {
+            s.check_state();
+            status(s)
+        }),
+    };
+    match data {
+        Ok(data) => json!({"ok": true, "data": data}),
+        Err(error) => json!({"ok": false, "error": error}),
+    }
+}

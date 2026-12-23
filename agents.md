@@ -4,11 +4,11 @@ Refect：系统级 10 段参数均衡器。分支 `elynsh-rewrite` 用 NSH 与 E
 
 ## 技术栈
 
-- 界面：NSH 0.10.1，TSX。入口 `App.tsx`，模块在 `src/`，配置在 `nsh.json`。
+- 界面：NSH 0.10.1，TSX。入口 `App.tsx` 启动会话并载入 `Main.tsx`（窗口）；测试只打开 `Main.tsx`，否则会接管系统声音。模块在 `src/`，配置在 `nsh.json`。
 - 组件：ELY NSH UI，submodule `vendor/ely`，只读，不改。音频控件优先取 `ely/audio`，其次 `ely/ui`。
 - 主题：`themes/refect.json`。黑、白、灰加一种强调色。
-- 原生代码：Rust。`ext/refect-native` 以 `refect-native` 模块导出给 TSX。
-- 共享 crate：`crates/refect-core`（预设库、设置、状态机，无界面）、`crates/refect-dsp`（滤波与预设格式）、`crates/refect-audio`（音频引擎：`engine.rs` 与 `devices.rs` 跨平台，每个平台一个后端目录）、`crates/refect-cli`（命令行）。
+- 原生代码：Rust。`ext/refect-native` 以 `refect-native` 模块导出给 TSX；`session.rs` 的会话线程独占状态机与引擎，`commands.rs` 处理命令并生成状态 JSON。
+- 共享 crate：`crates/refect-core`（预设库、设置、状态机、主题与外观 JSON、本地控制通道，无界面）、`crates/refect-dsp`（滤波与预设格式）、`crates/refect-audio`（音频引擎：`engine.rs` 与 `devices.rs` 跨平台，每个平台一个后端目录）、`crates/refect-cli`（命令行）。
 - Rust 工具链由 `rust-toolchain.toml` 固定为 stable，NSH 要求 rustc 1.97 以上。
 - `app/` 是旧的 Rune 界面，T12 删除。
 
@@ -18,7 +18,8 @@ Refect：系统级 10 段参数均衡器。分支 `elynsh-rewrite` 用 NSH 与 E
 - `nsh check`
 - `nsh run`
 - `nsh test`，真实窗口用 `nsh test --target windows`
-- `cargo test -p refect-core -p refect-dsp -p refect-audio`
+- `cargo test -p refect-core -p refect-dsp -p refect-audio -p refect-cli -p refect-native`
+- `refect-cli` 端到端：先 `cargo build -p refect-cli`，再设 `REFECT_CLI` 为其路径，运行 `cargo test -p refect-native --test cli -- --ignored the_client`；期间不能有 Refect 在运行
 - Linux 后端由 `.github/workflows/test.yml` 在无头 PipeWire 中测试
 - macOS 后端由同一 workflow 在虚拟机测试；本机检查用 `cargo check -p refect-audio --tests --target aarch64-apple-darwin`
 - Windows 后端在有两个输出的实机上测试：`cargo test -p refect-audio --test wasapi -- --ignored`，期间默认输出静音

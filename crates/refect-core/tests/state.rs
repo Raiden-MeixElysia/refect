@@ -242,12 +242,12 @@ fn presets_that_share_a_name_keep_their_own_file_edits_and_links() {
     s.save_as("Desk").unwrap();
     let presets = dir.join("presets");
     std::fs::copy(presets.join("desk.json"), presets.join("other.json")).unwrap();
-    s.rescan();
+    s.rescan().unwrap();
     let first = s.current().unwrap();
     s.edit_band(0, |b| b.gain = 1.0);
     s.select(first + 1);
     assert!(s.is_modified(first) && !s.is_modified(first + 1));
-    s.rescan();
+    s.rescan().unwrap();
     assert_eq!(s.current(), Some(first + 1));
     s.edit_band(0, |b| b.gain = 5.0);
     s.save_changes().unwrap();
@@ -295,7 +295,7 @@ fn an_unreadable_folder_keeps_the_open_preset_and_its_edits() {
     s.edit_band(0, |b| b.gain = 3.0);
     std::fs::remove_dir_all(dir.join("presets")).unwrap();
     std::fs::write(dir.join("presets"), "").unwrap();
-    s.rescan();
+    assert!(s.rescan().is_err());
     assert_eq!(s.current(), Some(index(&s, "Desk")));
     assert!(s.errors().next().unwrap().starts_with("Could not read presets folder "));
     assert!(s.save_changes().unwrap_err().starts_with("Could not save changes: "));

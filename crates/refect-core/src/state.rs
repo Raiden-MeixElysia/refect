@@ -25,6 +25,12 @@ impl Key {
     }
 }
 
+/// What an output's link opens.
+enum Linked {
+    Entry(usize),
+    Flat,
+}
+
 /// What was open before a new preset was started.
 struct Origin {
     current: Option<usize>,
@@ -209,14 +215,14 @@ impl State {
     }
 
     /// Reads the preset folder again, keeping the open preset; an unreadable folder changes nothing but `errors`.
-    pub fn rescan(&mut self) {
+    pub fn rescan(&mut self) -> Result<(), String> {
         let current = self.current.map(|i| self.key(i));
         let origin = self.origin.as_ref().and_then(|o| o.current).map(|i| self.key(i));
         match library_in(&self.dir.join("presets")) {
             Ok(library) => (self.entries, self.library_errors) = (library.entries, library.errors),
             Err(error) => {
-                self.library_errors = vec![error];
-                return;
+                self.library_errors = vec![error.clone()];
+                return Err(error);
             }
         }
         self.current = current.and_then(|key| self.position(&key));
@@ -224,6 +230,7 @@ impl State {
         if let Some(o) = &mut self.origin {
             o.current = origin;
         }
+        Ok(())
     }
 
     pub fn is_installed(&self, e: &Entry) -> bool {
@@ -438,7 +445,8 @@ impl State {
     }
 
     fn open_saved(&mut self, path: PathBuf) -> Result<(), String> {
-        self.rescan();
+        // `errors` keeps why the folder could not be read.
+        let _ = self.rescan();
         let i = self.position(&Key::Saved(path)).ok_or("Saved preset was not found after rescanning.")?;
         if self.current != Some(i) {
             self.stash_draft();
@@ -461,7 +469,8 @@ impl State {
         remove_preset(&path).map_err(failed)?;
         let unlinked = self.change_settings(|s| *s = without);
         self.close(i);
-        self.rescan();
+        // `errors` keeps why the folder could not be read.
+        let _ = self.rescan();
         unlinked.map_err(|cause| format!("Deleted preset {name}, but could not clear output links. {cause}"))
     }
 
@@ -480,21 +489,40 @@ impl State {
         self.change_settings(|s| s.autoload.clear())
     }
 
+    /// Records the output in use without opening its preset.
+    pub fn note_output(&mut self, output: &str) {
+        self.output = output.into();
+    }
+
     /// Records the output in use and opens the preset linked to it.
     pub fn set_output(&mut self, output: &str) -> Result<(), String> {
-        self.output = output.into();
-        let Some(name) = self.settings.autoload.get(output) else { return Ok(()) };
-        if let Some(i) = self.entries.iter().position(|e| self.is_installed(e) && e.preset.name.eq_ignore_ascii_case(name)) {
-            self.select(i);
-            Ok(())
-        } else if name.eq_ignore_ascii_case("Flat") {
-            self.stash_draft();
-            self.origin = None;
-            self.open_preset(None, flat("Flat"));
-            Ok(())
-        } else {
-            Err(format!("Could not find preset {name} for {output}."))
+        self.note_output(output);
+        match self.linked()? {
+            Some(Linked::Entry(i)) => self.select(i),
+            Some(Linked::Flat) => {
+                self.stash_draft();
+                self.origin = None;
+                self.open_preset(None, flat("Flat"));
+            }
+            None => {}
         }
+        Ok(())
+    }
+
+    fn linked(&self) -> Result<Option<Linked>, String> {
+        let Some(name) = self.settings.autoload.get(&self.output) else { return Ok(None) };
+        if let Some(i) = self.entries.iter().position(|e| self.is_installed(e) && e.preset.name.eq_ignore_ascii_case(name)) {
+            Ok(Some(Linked::Entry(i)))
+        } else if name.eq_ignore_ascii_case("Flat") {
+            Ok(Some(Linked::Flat))
+        } else {
+            Err(format!("Could not find preset {name} for {}.", self.output))
+        }
+    }
+
+    /// Why the preset linked to the output in use cannot open, if it cannot.
+    pub fn link_error(&self) -> Option<String> {
+        self.linked().err()
     }
 }
 

@@ -3202,9 +3202,11 @@ dependencies = [
 name = "refect-core"
 version = "0.1.2"
 dependencies = [
+ "libc",
  "refect-dsp",
  "serde",
  "serde_json",
+ "windows",
 ]
 
 [[package]]
@@ -3220,7 +3222,10 @@ name = "refect-native"
 version = "0.1.2"
 dependencies = [
  "nsh-core",
+ "refect-audio",
+ "refect-core",
  "refect-dsp",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,11 +1,8 @@
-import { mount, View } from "nsh";
-import { Window } from "nsh/desktop";
-import { EqualizerScreen } from "./src/equalizer";
+import "./Main";
+import { colorScheme, effect, reduceMotion } from "nsh";
+import { Application } from "nsh/desktop";
+import { Session } from "refect-native";
 
-mount(() => (
-  <Window id="main">
-    <View class="flex-1 bg-background">
-      <EqualizerScreen />
-    </View>
-  </Window>
-));
+Application.on("quit", () => Session.stop());
+Session.start(colorScheme() === "dark", reduceMotion());
+effect(() => Session.surroundings(colorScheme() === "dark", reduceMotion()));

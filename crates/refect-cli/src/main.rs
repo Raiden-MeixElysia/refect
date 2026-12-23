@@ -1,13 +1,13 @@
 //! `refect-cli`: control a running Refect through its local socket, and create, import,
 //! inspect, export or delete saved presets offline.
 
+use refect_core::control;
 use refect_core::presets::{self, Entry, Group};
 use refect_core::settings::Settings;
 use refect_dsp::preset::{parse_any, to_easyeffects};
 use refect_dsp::{Band, BandKind, Preset, DEFAULT_Q};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -55,38 +55,16 @@ Add --json anywhere for machine-readable output: {"ok":true,"data":...} or
 {"ok":false,"error":"..."}.
 "#;
 
-fn uid() -> String {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| {
-            s.lines()
-                .find_map(|l| l.strip_prefix("Uid:"))
-                .and_then(|rest| rest.split_whitespace().next().map(str::to_string))
-        })
-        .unwrap_or_else(|| "0".into())
-}
-
-fn socket_path() -> PathBuf {
-    match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        Some(dir) => PathBuf::from(dir).join("refect.sock"),
-        None => std::env::temp_dir().join(format!("refect-{}.sock", uid())),
-    }
-}
-
 fn rpc(cmd: Value) -> Result<Value, String> {
-    let path = socket_path();
-    let mut stream = UnixStream::connect(&path).map_err(|_| {
-        "Refect is not running. Start it with `refect-cli open` or launch Refect.".to_string()
+    let response = control::request(&cmd.to_string()).map_err(|e| match e.kind() {
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused => {
+            "Refect is not running. Start it with `refect-cli open` or launch Refect.".to_string()
+        }
+        ErrorKind::TimedOut => {
+            "Refect did not reply in time. The command may still take effect; run refect-cli status before retrying.".to_string()
+        }
+        _ => e.to_string(),
     })?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(4)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-    let mut line = cmd.to_string();
-    line.push('\n');
-    stream.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
-    stream.flush().map_err(|e| e.to_string())?;
-    let mut reader = BufReader::new(stream);
-    let mut response = String::new();
-    reader.read_line(&mut response).map_err(|e| e.to_string())?;
     let value: Value = serde_json::from_str(&response).map_err(|e| format!("bad response from Refect: {e}"))?;
     if value.get("ok").and_then(Value::as_bool) == Some(true) {
         Ok(value.get("data").cloned().unwrap_or(Value::Null))
@@ -446,18 +424,19 @@ fn launch_refect() -> Result<(Value, String), String> {
     if app_running() {
         return Ok((json!({"running": true, "launched": false}), "Refect is already running.".into()));
     }
+    let name = format!("refect{}", std::env::consts::EXE_SUFFIX);
     let bin = if let Some(custom) = std::env::var_os("REFECT_BIN") {
         PathBuf::from(custom)
     } else {
         let sibling = std::env::current_exe().ok().and_then(|exe| {
-            let candidate = exe.parent()?.join("refect");
+            let candidate = exe.parent()?.join(&name);
             candidate.exists().then_some(candidate)
         });
         sibling
             .or_else(|| {
                 std::env::var_os("PATH").and_then(|paths| {
                     std::env::split_paths(&paths)
-                        .map(|dir| dir.join("refect"))
+                        .map(|dir| dir.join(&name))
                         .find(|p| p.is_file())
                 })
             })

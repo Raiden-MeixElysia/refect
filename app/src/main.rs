@@ -7,6 +7,8 @@
 mod ctl;
 mod icons;
 mod prefs;
+#[cfg(test)]
+mod appearance_parity;
 mod theme_data;
 mod updates;
 mod view;

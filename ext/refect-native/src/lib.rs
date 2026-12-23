@@ -3,11 +3,12 @@
 pub mod commands;
 pub mod session;
 
+use nsh_core::element::blocking;
 use nsh_core::prelude::*;
 use refect_core::appearance::Surroundings;
 use refect_core::paths;
 use refect_core::state::State;
-use refect_dsp::{Band, BandKind, Preset, SAMPLE_RATE, response};
+use refect_dsp::{Band, BandKind, Preset, response};
 use session::Running;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -34,11 +35,11 @@ pub struct Equalizer;
 
 #[module]
 impl Equalizer {
-    /// The response in dB at each of `freqs`; `bands` holds frequency, gain, Q and kind index per band.
-    pub fn response(preamp: f64, bands: Vec<f64>, freqs: Vec<f64>) -> Result<Vec<f64>, String> {
+    /// The response in dB at each of `freqs`, filtered at `rate` Hz; `bands` holds frequency, gain, Q and kind index per band.
+    pub fn response(preamp: f64, bands: Vec<f64>, freqs: Vec<f64>, rate: f64) -> Result<Vec<f64>, String> {
         let preset = Preset { name: String::new(), preamp: preamp as f32, bands: read_bands(&bands)? };
         let freqs: Vec<f32> = freqs.iter().map(|&f| f as f32).collect();
-        Ok(response(&preset, &freqs, SAMPLE_RATE as f32).into_iter().map(f64::from).collect())
+        Ok(response(&preset, &freqs, rate as f32).into_iter().map(f64::from).collect())
     }
 }
 
@@ -71,6 +72,33 @@ impl Session {
         if let Some(running) = &*running() {
             running.surroundings(Surroundings { system_dark, reduced_motion });
         }
+    }
+
+    /// Carries out one command, written as `refect-cli` sends it, and answers in JSON.
+    pub async fn ask(command: String) -> Result<String, String> {
+        let ask = running().as_ref().map(|running| running.ask(command)).ok_or("the session has not started")?;
+        blocking(ask).await.map_err(|e| e.to_string())
+    }
+
+    /// How often the status changed; 0 before the first.
+    pub fn version() -> f64 {
+        running().as_ref().map_or(0.0, |running| running.view().status().0 as f64)
+    }
+
+    /// The last status in JSON, as `refect-cli` gets it.
+    pub fn status() -> String {
+        running().as_ref().map(|running| running.view().status().1.clone()).unwrap_or_default()
+    }
+
+    /// The output spectrum, one level from 0 to 1 per bar, low to high; empty without audio.
+    pub fn spectrum() -> Vec<f64> {
+        let levels = running().as_ref().map(|running| running.view().spectrum()).unwrap_or_default();
+        levels.into_iter().map(f64::from).collect()
+    }
+
+    /// The rate the engine filters at, in Hz; 0 before it runs.
+    pub fn rate() -> f64 {
+        running().as_ref().map_or(0.0, |running| f64::from(running.view().rate()))
     }
 
     /// Gives the system its sound back. Not `async`: a quitting app waits only 200 ms for promises.

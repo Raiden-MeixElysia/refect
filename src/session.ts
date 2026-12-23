@@ -1,0 +1,208 @@
+import { batch, computed, signal, untracked } from "nsh";
+import { Session } from "refect-native";
+
+export interface Band {
+  index: number;
+  freq: number;
+  gain: number;
+  q: number;
+  kind_key: string;
+}
+
+export interface Output {
+  name: string;
+  label: string;
+  selected: boolean;
+}
+
+export interface App {
+  id: number;
+  name: string;
+  volume: number;
+  mute: boolean;
+}
+
+/** The parts of the status `refect-cli status` gives that the window shows. */
+export interface Status {
+  engine: "starting" | "running" | "error" | "disabled";
+  error: string | null;
+  bypass: boolean;
+  preset: { name: string; preamp: number; bands: Band[] };
+  outputs: Output[];
+  apps: App[];
+}
+
+const POLL = 50;
+const REFUSAL_SHOWN = 10_000;
+
+/** A change on its way to the session, merged from every edit since it set out. */
+interface Wanted {
+  change: object;
+  show?: (status: Status, change: any) => Status;
+}
+
+/** How one kind of change reaches the session. */
+interface Plan<C> {
+  /** What the window shows until the answer. */
+  show?: (status: Status, change: C) => Status;
+  /** The next command, and what is left to send after it. */
+  next: (change: C) => [command: object, left: C | null];
+  /** Whether the system took the change. */
+  taken?: (status: Status, change: C) => boolean;
+}
+
+/** The status as the session last gave it. */
+export const actual = signal<Status | null>(null);
+const wanted = signal<Record<string, Wanted>>({});
+/** The status with the user's unanswered edits in it. */
+export const status = computed<Status | null>(() => {
+  const now = actual();
+  return now && Object.values(wanted()).reduce((shown, { change, show }) => (show ? show(shown, change) : shown), now);
+});
+/** The rate the engine filters at, in Hz. */
+export const rate = signal(48_000);
+/** Why commands failed, by what they change. */
+export const refused = signal<Record<string, string>>({});
+const failures = signal<Record<string, number>>({});
+
+/** Counts the changes under `key` that did not take: a control with a value of its own then starts again. */
+export const failed = (key: string) => failures()[key] ?? 0;
+/** Whether nothing under `key` is on its way. */
+export const settled = (key: string) => !(key in wanted());
+
+let version = 0;
+const waiting = new Map<string, object>();
+const timers = new Map<string, number>();
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+function without<T>(all: Record<string, T>, key: string) {
+  const { [key]: _, ...others } = all;
+  return others;
+}
+
+function refresh() {
+  const now = Session.rate();
+  if (now > 0) rate.set(now);
+  const latest = Session.version();
+  // A session that has not published yet, or has stopped, is at 0.
+  if (latest === 0 || latest === version) return;
+  version = latest;
+  actual.set(JSON.parse(Session.status()).data);
+}
+
+/** Starts the session and follows it; a session that cannot start says why. */
+export function start(systemDark: boolean, reducedMotion: boolean) {
+  try {
+    Session.start(systemDark, reducedMotion);
+  } catch (error) {
+    refused.set({ start: message(error) });
+    return;
+  }
+  setInterval(refresh, POLL);
+}
+
+function accept(key: string) {
+  clearTimeout(timers.get(key));
+  timers.delete(key);
+  refused.set(without(untracked(refused), key));
+}
+
+function refuse(key: string, error: string) {
+  accept(key);
+  refused.set({ ...untracked(refused), [key]: error });
+  timers.set(key, setTimeout(() => accept(key), REFUSAL_SHOWN));
+}
+
+/** Sends a change, one command at a time per `key`; edits made meanwhile merge, and a failure drops them. */
+async function send<C extends object>(key: string, plan: Plan<C>, change: C) {
+  const before = untracked(wanted)[key];
+  waiting.set(key, { ...waiting.get(key), ...change });
+  wanted.set({ ...untracked(wanted), [key]: { change: { ...before?.change, ...change }, show: plan.show } });
+  if (before) return;
+  let taken = true;
+  let error: string | null = null;
+  try {
+    for (let next = waiting.get(key) as C | undefined; next; next = waiting.get(key) as C | undefined) {
+      const [command, left] = plan.next(next);
+      if (left) waiting.set(key, left);
+      else waiting.delete(key);
+      const answer = JSON.parse(await Session.ask(JSON.stringify(command)));
+      if (!answer.ok) throw new Error(answer.error);
+      taken = plan.taken?.(answer.data, untracked(wanted)[key].change as C) ?? true;
+    }
+  } catch (thrown) {
+    error = message(thrown);
+  }
+  batch(() => {
+    waiting.delete(key);
+    if (error === null) accept(key);
+    else refuse(key, error);
+    if (error !== null || !taken) failures.set({ ...untracked(failures), [key]: untracked(() => failed(key)) + 1 });
+    wanted.set(without(untracked(wanted), key));
+    refresh();
+  });
+}
+
+type BandChange = Partial<Pick<Band, "freq" | "gain" | "q">> & { kind?: string };
+
+export function editBand(index: number, change: BandChange) {
+  const plan: Plan<BandChange> = {
+    show: (s, { kind, ...numbers }) => {
+      const next = { ...numbers, ...(kind ? { kind_key: kind } : {}) };
+      return { ...s, preset: { ...s.preset, bands: s.preset.bands.map((b) => (b.index === index ? { ...b, ...next } : b)) } };
+    },
+    next: (edits) => [{ cmd: "band", index, ...edits }, null],
+  };
+  send(`band-${index}`, plan, change);
+}
+
+export function setPreamp(preamp: number) {
+  const plan: Plan<{ preamp: number }> = {
+    show: (s, change) => ({ ...s, preset: { ...s.preset, ...change } }),
+    next: (change) => [{ cmd: "preamp", db: change.preamp }, null],
+  };
+  send("preamp", plan, { preamp });
+}
+
+export function setBypass(bypass: boolean) {
+  const plan: Plan<{ bypass: boolean }> = {
+    show: (s, change) => ({ ...s, ...change }),
+    next: (change) => [{ cmd: "bypass", on: change.bypass }, null],
+  };
+  send("bypass", plan, { bypass });
+}
+
+export function setOutput(name: string) {
+  const plan: Plan<{ name: string }> = {
+    next: (change) => [{ cmd: "output", ...change }, null],
+    taken: (s, change) => s.outputs.some((output) => output.name === change.name && output.selected),
+  };
+  send("output", plan, { name });
+}
+
+export interface AppChange {
+  volume?: number;
+  mute?: boolean;
+}
+
+export const appKey = (id: number) => `app-${id}`;
+
+/** Changes an app's volume and mute; an app is never heard at its old volume on the way. */
+export function setApp(id: number, change: AppChange) {
+  const plan: Plan<AppChange> = {
+    next: ({ volume, mute }) => {
+      const muting: object = { cmd: "app-mute", id, mute };
+      if (volume === undefined) return [muting, null];
+      const louder: object = { cmd: "app-volume", id, volume };
+      if (mute === undefined) return [louder, null];
+      return mute ? [muting, { volume }] : [louder, { mute }];
+    },
+    taken: (s, { volume, mute }) => {
+      const app = s.apps.find((a) => a.id === id);
+      const percent = (level: number) => Math.round(level * 100);
+      return !app || ((volume === undefined || percent(app.volume) === percent(volume)) && (mute === undefined || app.mute === mute));
+    },
+  };
+  send(appKey(id), plan, change);
+}

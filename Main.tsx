@@ -4,7 +4,7 @@ import { EqualizerScreen } from "./src/equalizer";
 
 mount(() => (
   <Window id="main">
-    <View class="flex-1 bg-background">
+    <View class="flex-1 bg-background text-foreground">
       <EqualizerScreen />
     </View>
   </Window>

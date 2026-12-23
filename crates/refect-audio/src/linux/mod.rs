@@ -57,6 +57,11 @@ impl Handle {
         Handle { shared, orig_default, device: Mutex::new(device), thread }
     }
 
+    /// The meters, readable from any thread.
+    pub fn shared(&self) -> Arc<Shared> {
+        self.shared.clone()
+    }
+
     /// The hardware sink Refect currently plays into.
     pub fn device(&self) -> String {
         self.device.lock().unwrap_or_else(|e| e.into_inner()).clone()

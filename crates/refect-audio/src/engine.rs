@@ -123,6 +123,8 @@ pub struct Shared {
     pub(crate) in_frames: AtomicU64,
     pub(crate) in_peak: AtomicU32,
     pub(crate) out_peak: AtomicU32,
+    /// The rate the bands are filtered at, in Hz; 0 before the first block.
+    pub(crate) rate: AtomicU32,
     /// Smoothed output spectrum, one 0..1 level per bar.
     pub(crate) spectrum: [AtomicU32; SPECTRUM_BARS],
 }
@@ -142,6 +144,7 @@ impl Shared {
             in_frames: AtomicU64::new(0),
             in_peak: AtomicU32::new(0),
             out_peak: AtomicU32::new(0),
+            rate: AtomicU32::new(0),
             spectrum: std::array::from_fn(|_| AtomicU32::new(0)),
         }
     }
@@ -236,6 +239,11 @@ impl Shared {
         }
     }
 
+    /// The rate the bands are filtered at, in Hz; 0 before the engine runs.
+    pub fn rate(&self) -> u32 {
+        self.rate.load(Relaxed)
+    }
+
     /// Current output spectrum levels (0..1, log frequency from low to high).
     pub fn spectrum(&self) -> [f32; SPECTRUM_BARS] {
         std::array::from_fn(|i| f32::from_bits(self.spectrum[i].load(Relaxed)))
@@ -267,6 +275,7 @@ pub(crate) struct Processor {
 impl Processor {
     /// `rate` is the sample rate of the audio, in Hz.
     pub(crate) fn new(shared: Arc<Shared>, rate: f32) -> Processor {
+        shared.rate.store(rate as u32, Relaxed);
         Processor {
             shared,
             rate,

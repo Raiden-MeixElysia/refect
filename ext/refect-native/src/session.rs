@@ -1,7 +1,7 @@
 //! The session: one thread owns the presets, the engine and the last look at the system's audio.
 
 use crate::commands;
-use refect_audio::{Handle, Snapshot, Status, next_output, system};
+use refect_audio::{Handle, Shared, Snapshot, Status, next_output, system};
 use refect_core::appearance::{self, Surroundings};
 use refect_core::control::{Listener, Server};
 use refect_core::omarchy::{self, Omarchy};
@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::thread;
@@ -64,6 +64,32 @@ struct Audio {
     engine: Handle,
 }
 
+/// What the window reads without waiting for the session.
+#[derive(Default)]
+pub struct View {
+    /// How often the status changed, and the status.
+    status: Mutex<(u64, String)>,
+    meters: OnceLock<Arc<Shared>>,
+}
+
+impl View {
+    /// How often the status changed, and the status; empty before the first.
+    pub fn status(&self) -> MutexGuard<'_, (u64, String)> {
+        self.status.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The output spectrum, one level from 0 to 1 per bar; empty unless the engine runs.
+    pub fn spectrum(&self) -> Vec<f32> {
+        let running = self.meters.get().filter(|meters| meters.status().state == 1);
+        running.map(|meters| meters.spectrum().to_vec()).unwrap_or_default()
+    }
+
+    /// The rate the engine filters at, in Hz; 0 before it runs.
+    pub fn rate(&self) -> u32 {
+        self.meters.get().map_or(0, |meters| meters.rate())
+    }
+}
+
 pub struct Session {
     pub state: State,
     pub snapshot: Snapshot,
@@ -82,6 +108,7 @@ pub struct Session {
     omarchy_stamp: Option<omarchy::Stamp>,
     mirror: PathBuf,
     published: String,
+    view: Arc<View>,
     /// What is wrong now, by where it went wrong.
     problems: BTreeMap<&'static str, String>,
 }
@@ -103,6 +130,7 @@ impl Session {
             omarchy_stamp: None,
             mirror,
             published: String::new(),
+            view: Arc::default(),
             problems: BTreeMap::new(),
         };
         session.check_state();
@@ -217,8 +245,10 @@ impl Session {
     pub(crate) fn set_app_mute(&mut self, i: usize, mute: bool) -> Result<(), String> {
         if self.audio.is_some() {
             system::set_app_mute(self.snapshot.apps[i].id, mute)?;
+            self.snapshot.apps = system::snapshot()?.apps;
+        } else {
+            self.snapshot.apps[i].mute = mute;
         }
-        self.snapshot.apps[i].mute = mute;
         self.apps_at = Some(Instant::now());
         self.rescan();
         Ok(())
@@ -227,8 +257,10 @@ impl Session {
     pub(crate) fn set_app_volume(&mut self, i: usize, volume: f32) -> Result<(), String> {
         if self.audio.is_some() {
             system::set_app_volume(self.snapshot.apps[i].id, volume)?;
+            self.snapshot.apps = system::snapshot()?.apps;
+        } else {
+            self.snapshot.apps[i].volume = volume;
         }
-        self.snapshot.apps[i].volume = volume;
         self.apps_at = Some(Instant::now());
         self.rescan();
         Ok(())
@@ -308,6 +340,12 @@ impl Session {
     /// Writes the status the Omarchy panel watches, when it changed.
     fn publish(&mut self) {
         let status = json!({"ok": true, "data": commands::status(self)}).to_string();
+        {
+            let mut shown = self.view.status();
+            if shown.1 != status {
+                *shown = (shown.0 + 1, status.clone());
+            }
+        }
         if status == self.published {
             return;
         }
@@ -332,6 +370,7 @@ impl Session {
         }
         let answer = commands::answer(self, command);
         self.apply();
+        self.publish();
         answer
     }
 
@@ -444,6 +483,7 @@ fn answer(events: &Sender<Event>, line: &str) -> String {
 /// A session on its own thread. Dropping it stops the engine and gives the system its sound back.
 pub struct Running {
     server: Option<Server>,
+    view: Arc<View>,
     stopping: Arc<AtomicBool>,
     events: Sender<Event>,
     thread: Option<thread::JoinHandle<()>>,
@@ -468,14 +508,28 @@ impl Running {
             }
         };
         let looks = events.clone();
+        let view = session.view.clone();
         let stopping = Arc::new(AtomicBool::new(false));
         let stop = stopping.clone();
         let run = move || {
             session.audio = audio.then(|| start_audio(looks));
+            if let Some(audio) = &session.audio {
+                let _ = session.view.meters.set(audio.engine.shared());
+            }
             session.run(&received, &stop);
         };
         let thread = thread::Builder::new().name("refect-session".into()).spawn(run).map_err(|e| e.to_string())?;
-        Ok(Running { server, stopping, events, thread: Some(thread) })
+        Ok(Running { server, view, stopping, events, thread: Some(thread) })
+    }
+
+    pub fn view(&self) -> &View {
+        &self.view
+    }
+
+    /// Asks as `refect-cli` does; the returned call waits for the answer.
+    pub fn ask(&self, command: String) -> impl FnOnce() -> String + Send + 'static {
+        let events = self.events.clone();
+        move || answer(&events, &command)
     }
 
     pub fn surroundings(&self, around: Surroundings) {

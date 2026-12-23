@@ -1,35 +1,199 @@
-import { Canvas, token, View } from "nsh";
-import { Fader } from "ely/ui";
+import { computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { BypassToggle } from "ely/audio";
-import { Equalizer } from "refect-native";
+import { DropdownMenu, Fader, Knob, VolumeControl } from "ely/ui";
+import { copy, KINDS } from "./copy";
+import { Curve } from "./curve";
+import { hertz, shortHertz, signed } from "./format";
+import { appKey, editBand, failed, refused, setApp, setBypass, setOutput, setPreamp, settled, status } from "./session";
+import type { App, Band, Output, Status } from "./session";
 
-const POINTS = 160;
-const RANGE = 24;
-const FREQS = Array.from({ length: POINTS }, (_, i) => 20 * 1000 ** (i / (POINTS - 1)));
-const BANDS = [105, 5, 0.7, 2, 1000, -3, 1.2, 1, 8000, 4, 0.9, 1];
+const GAIN = 24;
+const LOG_LOW = Math.log10(20);
+const LOG_HIGH = Math.log10(20000);
 
-/** The equalizer: its response over a row of faders. */
-export function EqualizerScreen() {
-  const levels = Equalizer.response(0, BANDS, FREQS);
+function Dial(props: { label: string; value: number; min: number; max: number; step: number; shown: string; onChange: (value: number) => void }) {
   return (
-    <View class="flex-1 p-12 gap-12">
-      <Canvas
-        class="flex-1"
-        draw={(cx, { width, height }) => {
-          cx.strokeStyle = token("foreground");
-          cx.lineWidth = 3;
-          cx.lineJoin = "round";
-          cx.beginPath();
-          levels.forEach((db, i) => cx.lineTo((i / (POINTS - 1)) * width, height / 2 - (db / RANGE) * (height / 2)));
-          cx.stroke();
+    <View class="items-center gap-3">
+      <Knob label={props.label} value={props.value} min={props.min} max={props.max} step={props.step} onChange={(e) => props.onChange(e.value)} />
+      <Text class="text-sm font-semibold text-foreground tabular-nums">{props.shown}</Text>
+      <Text class="text-xs text-muted-foreground">{props.label}</Text>
+    </View>
+  );
+}
+
+function OutputMenu(props: { outputs: Output[] }) {
+  const chosen = () => props.outputs.findIndex((output) => output.selected);
+  return (
+    <DropdownMenu
+      label={copy.output}
+      trigger={copy.output}
+      variant={chosen() < 0 ? "field" : "quiet"}
+      items={props.outputs.map((output) => output.label)}
+      value={chosen() < 0 ? props.outputs.length : chosen()}
+      onChange={(e) => setOutput(props.outputs[e.index].name)}
+    />
+  );
+}
+
+function Header(props: { status: Status }) {
+  const any = computed(() => props.status.outputs.length > 0);
+  return (
+    <View class="flex-row items-center gap-9">
+      <Text class="flex-1 text-4xl leading-[48px] font-bold text-foreground truncate">{props.status.preset.name}</Text>
+      {any() ? [failed("output")].map(() => <OutputMenu outputs={props.status.outputs} />) : <Text class="text-sm text-muted-foreground">{copy.outputsEmpty}</Text>}
+      <View class="w-56">
+        <BypassToggle name="Refect" checked={!props.status.bypass} onChange={(e) => setBypass(!e.active)} />
+      </View>
+    </View>
+  );
+}
+
+/** `VolumeControl` keeps a mute of its own, off at first; `base` is the real mute that stands for. */
+function Volume(props: { app: App; onStale: () => void }) {
+  const key = appKey(untracked(() => props.app.id));
+  const base = signal(untracked(() => props.app.mute));
+  const pressed = signal(false);
+  const real = () => (props.app.mute ? 0 : props.app.volume);
+  const level = computed<number>((last) => (last === undefined || settled(key) ? real() : last));
+  const names = () => [copy.appMute(props.app.name), copy.appUnmute(props.app.name)];
+  effect(() => {
+    if (settled(key) && (base() ? pressed() || !props.app.mute : pressed() !== props.app.mute)) queueMicrotask(props.onStale);
+  });
+  return (
+    <VolumeControl
+      label={copy.appVolume(props.app.name)}
+      value={level()}
+      mute={names()[base() ? 1 : 0]}
+      unmute={names()[base() ? 0 : 1]}
+      size="small"
+      onChange={(e) => {
+        const muted = untracked(() => base() !== pressed());
+        setApp(props.app.id, muted ? { volume: e.value, mute: false } : { volume: e.value });
+        base.set(false);
+        pressed.set(false);
+      }}
+      onMute={(e) => {
+        setApp(props.app.id, { mute: untracked(base) !== e.muted });
+        pressed.set(e.muted);
+      }}
+    />
+  );
+}
+
+function AppVolume(props: { app: App }) {
+  const stale = signal(0);
+  const renew = () => stale.set(untracked(stale) + 1);
+  return (
+    <View class="gap-2">
+      <Text class="text-sm text-foreground truncate">{props.app.name}</Text>
+      {[[stale(), failed(appKey(untracked(() => props.app.id)))]].map(() => <Volume app={props.app} onStale={renew} />)}
+    </View>
+  );
+}
+
+function Apps(props: { status: Status }) {
+  const ids = computed(() => props.status.apps.map((app) => app.id).join());
+  const shown = (id: number) => untracked(() => props.status.apps.find((app) => app.id === id)!);
+  return (
+    <View class="w-56 gap-6">
+      <Text class="text-lg font-semibold text-foreground">{copy.apps}</Text>
+      {ids() === "" ? (
+        <Text class="text-sm text-muted-foreground">{copy.appsEmpty}</Text>
+      ) : (
+        <Scroll class="flex-1">
+          <View class="gap-6">
+            {ids().split(",").map(Number).map((id) => {
+              const app = computed<App>((last) => props.status.apps.find((a) => a.id === id) ?? last ?? shown(id));
+              return <AppVolume app={app()} />;
+            })}
+          </View>
+        </Scroll>
+      )}
+    </View>
+  );
+}
+
+function BandFader(props: { band: Band; selected: boolean; onSelect: () => void }) {
+  return (
+    <View class="items-center gap-3">
+      <Fader
+        label={copy.bandGain(props.band.index, hertz(props.band.freq))}
+        value={props.band.gain}
+        min={-GAIN}
+        max={GAIN}
+        step={0.1}
+        size="small"
+        variant={props.selected ? "accent" : "outline"}
+        disabled={props.band.kind_key === "off"}
+        onChange={(e) => {
+          props.onSelect();
+          editBand(props.band.index, { gain: e.value });
         }}
       />
-      <View class="flex-row justify-between items-end">
-        {[0, 1, 2].map((band) => (
-          <Fader label={`${BANDS[band * 4]} Hz`} value={BANDS[band * 4 + 1]} min={-RANGE} max={RANGE} step={0.1} />
+      <Text class="text-xs text-muted-foreground tabular-nums" onPress={props.onSelect}>{shortHertz(props.band.freq)}</Text>
+    </View>
+  );
+}
+
+function Controls(props: { status: Status; selected: number; onSelect: (index: number) => void }) {
+  const bands = () => props.status.preset.bands;
+  const band = () => bands()[props.selected - 1];
+  const count = computed(() => bands().length);
+  return (
+    <View class="flex-row items-end justify-between gap-9">
+      <Dial label={copy.preamp} value={props.status.preset.preamp} min={-GAIN} max={GAIN} step={0.1} shown={signed(props.status.preset.preamp)} onChange={setPreamp} />
+      <View class="flex-1 flex-row justify-between">
+        {Array.from({ length: count() }, (_, i) => (
+          <BandFader band={bands()[i]} selected={props.selected === i + 1} onSelect={() => props.onSelect(i + 1)} />
         ))}
-        <BypassToggle name="Refect" checked={false} />
       </View>
+      <View class="gap-6">
+        <DropdownMenu
+          label={copy.kind}
+          trigger={KINDS.find((kind) => kind.key === band().kind_key)?.name}
+          variant="quiet"
+          size="small"
+          items={KINDS.map((kind) => kind.name)}
+          value={KINDS.findIndex((kind) => kind.key === band().kind_key)}
+          onChange={(e) => editBand(props.selected, { kind: KINDS[e.index].key })}
+        />
+        <View class="flex-row gap-6">
+          <Dial label={copy.frequency} value={Math.log10(band().freq)} min={LOG_LOW} max={LOG_HIGH} step={0} shown={hertz(band().freq)} onChange={(v) => editBand(props.selected, { freq: Math.round(10 ** v) })} />
+          <Dial label={copy.gain} value={band().gain} min={-GAIN} max={GAIN} step={0.1} shown={signed(band().gain)} onChange={(gain) => editBand(props.selected, { gain })} />
+          <Dial label={copy.q} value={Math.log10(band().q)} min={-1} max={Math.log10(20)} step={0} shown={band().q.toFixed(2)} onChange={(v) => editBand(props.selected, { q: Math.round(10 ** v * 100) / 100 })} />
+        </View>
+      </View>
+    </View>
+  );
+}
+
+function Problems(props: { text: string }) {
+  return <Text role="alert" class="text-sm text-destructive">{props.text}</Text>;
+}
+
+/** The equalizer: its response, its bands, where it plays and what it equalizes. */
+export function EqualizerScreen() {
+  const selected = signal(1);
+  const ready = computed(() => status() !== null);
+  const now = () => status()!;
+  const problems = computed(() => [...new Set([status()?.error, ...Object.values(refused())])].filter(Boolean).join("\n"));
+  return (
+    <View class="flex-1">
+      {ready() ? (
+        <View class="flex-1 p-12 gap-12">
+          <Header status={now()} />
+          <View class="flex-1 flex-row gap-12">
+            <Curve selected={selected()} onSelect={(index) => selected.set(index)} />
+            <Apps status={now()} />
+          </View>
+          <Controls status={now()} selected={selected()} onSelect={(index) => selected.set(index)} />
+          {problems() !== "" && <Problems text={problems()} />}
+        </View>
+      ) : (
+        <View class="flex-1 items-center justify-center">
+          {problems() !== "" ? <Problems text={problems()} /> : <Text class="text-muted-foreground">{copy.starting}</Text>}
+        </View>
+      )}
     </View>
   );
 }

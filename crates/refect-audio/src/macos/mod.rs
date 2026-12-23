@@ -55,6 +55,11 @@ impl Handle {
         Handle { shared, device, thread }
     }
 
+    /// The meters, readable from any thread.
+    pub fn shared(&self) -> Arc<Shared> {
+        self.shared.clone()
+    }
+
     /// The output Refect currently plays into.
     pub fn device(&self) -> String {
         self.device.lock().unwrap_or_else(|e| e.into_inner()).clone()

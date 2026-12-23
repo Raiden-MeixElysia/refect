@@ -1,5 +1,6 @@
 //! WASAPI backend: mutes the default output, captures what it would play, and plays it into another output.
 
+mod silenced;
 mod stream;
 pub mod system;
 
@@ -116,6 +117,7 @@ struct Route {
 
 /// Captures the default output and plays into `device`, or another output when that one cannot be used.
 fn connect(device: &Mutex<String>) -> Result<Route, String> {
+    silenced::recover().map_err(|e| failed("capture", e))?;
     let snapshot = system::snapshot()?;
     if snapshot.default_sink.is_empty() {
         return Err(NO_OUTPUT.into());
@@ -134,6 +136,7 @@ fn open_chosen(output: &str, source: &Source) -> Result<Playback, String> {
         let output = system::label(output).map_err(|e| failed("playback", e))?;
         return Err(format!("Cannot use system default {output} as the Refect output."));
     }
+    silenced::release(output).map_err(|e| failed("playback", e))?;
     Playback::open(output).map_err(|e| failed("playback", e))
 }
 

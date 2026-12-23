@@ -28,7 +28,7 @@ Refect is a cross-platform 10-band parametric equalizer for Windows, macOS 14.4+
 ## Audio backends
 
 - **Linux**: PipeWire virtual output `Refect` captures system audio, equalizes it, and sends it to the selected output.
-- **Windows**: mutes the system default output, captures it, and sends equalized audio to another output. At least two outputs are required, and the default output cannot be selected as the target. Normal exit restores mute state; a forced termination leaves the default output muted.
+- **Windows**: mutes the system default output, captures it, and sends equalized audio to another output. At least two outputs are required, and the default output cannot be selected as the target. Normal exit restores mute state. After a crash or forced termination, the default output stays muted; Refect records muted outputs in `%LOCALAPPDATA%\refect\silenced.txt`. On the next launch, it clears leftover mutes first and then mutes the default output again while running (audio plays through the other output), so quitting Refect normally restores sound on the default output. An output unplugged while muted is restored after reconnecting when Refect next launches, the system default output changes, or you select it as Refect's output. You can also unmute it manually in Windows volume settings.
 - **macOS**: Core Audio process tap captures audio on macOS 14.4+ using a single output. First launch requires system audio recording permission; packages are not notarized and require manual approval. App volume resets to 100% after restart.
 
 ## Status mirror

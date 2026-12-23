@@ -1,6 +1,6 @@
 //! The two WASAPI streams: a muted output's loopback, and playback that follows its clock.
 
-use super::system;
+use super::{silenced, system};
 use crate::devices::settle;
 use crate::engine::{BLOCK, CHANNELS, Processor, Shared, failed};
 use refect_dsp::SAMPLE_RATE;
@@ -78,6 +78,9 @@ impl Source {
             let output = system::label(id).map_err(|e| failed("capture", e))?;
             return Err(format!("Refect cannot use {output} because it does not support muting."));
         };
+        if !source.was_muted {
+            silenced::add(id).map_err(|e| failed("capture", e))?;
+        }
         settle(10, || match source.keep_muted().and_then(|()| unsafe { source.volume.GetMute() }) {
             Ok(muted) if muted.as_bool() => Ok(()),
             Ok(_) => Err(failed("capture", "the output stays unmuted")),
@@ -124,8 +127,13 @@ impl Source {
 
 impl Drop for Source {
     fn drop(&mut self) {
-        if let Err(e) = unsafe { self.volume.SetMute(self.was_muted, std::ptr::null()) } {
-            eprintln!("refect: the mute of {} was not restored: {e}", self.id);
+        match unsafe { self.volume.SetMute(self.was_muted, std::ptr::null()) } {
+            Err(e) => eprintln!("refect: the mute of {} was not restored: {e}", self.id),
+            Ok(()) => {
+                if let Err(e) = silenced::remove(&self.id) {
+                    eprintln!("refect: {} is still listed as muted: {e}", self.id);
+                }
+            }
         }
         if let Err(e) = unsafe { self.client.Stop() } {
             eprintln!("refect: capture did not stop: {e}");

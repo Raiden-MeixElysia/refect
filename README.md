@@ -40,7 +40,7 @@ More screenshots are in [docs/images](docs/images/).
 - Rust stable 1.97+ and NSH CLI 0.10.1
 - Submodule `vendor/ely`: `git submodule update --init --depth 1`
 - Linux: PipeWire, `pipewire-pulse`, `pactl` (`pulseaudio-utils` on Debian/Ubuntu, `libpulse` on Arch), `clang`, `libclang-dev`, `libpipewire-0.3-dev`, `pkg-config`, `libgtk-4-dev` (Debian/Ubuntu package names)
-- Windows: at least two audio outputs (Refect mutes the system default output and routes to another output)
+- Windows: at least two audio outputs (Refect mutes the system default output and routes to another output; if the default stays muted after a crash, reopen and quit Refect to restore it)
 - macOS: macOS 14.4+ and system audio recording permission on first launch
 
 ## Build and run

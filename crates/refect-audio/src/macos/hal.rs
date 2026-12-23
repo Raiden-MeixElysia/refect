@@ -83,12 +83,16 @@ pub(super) fn list(
 ) -> Result<Vec<AudioObjectID>, HalError> {
     let (mut address, mut size) = (address(selector, scope), 0u32);
     check(selector, unsafe { AudioObjectGetPropertyDataSize(object, NonNull::from(&mut address), 0, null(), NonNull::from(&mut size)) })?;
+    let room = size;
+    let fits = |size: u32| check(selector, if size as usize % size_of::<AudioObjectID>() == 0 && size <= room { 0 } else { kAudioHardwareBadPropertySizeError });
+    fits(size)?;
     let mut objects = vec![0; size as usize / size_of::<AudioObjectID>()];
     if let Some(data) = NonNull::new(objects.as_mut_ptr()).filter(|_| size > 0) {
         let status = unsafe {
             AudioObjectGetPropertyData(object, NonNull::from(&mut address), 0, null(), NonNull::from(&mut size), data.cast())
         };
         check(selector, status)?;
+        fits(size)?;
         // The list may have become shorter since its size was read.
         objects.truncate(size as usize / size_of::<AudioObjectID>());
     }
@@ -101,7 +105,8 @@ pub(super) fn string(object: AudioObjectID, selector: AudioObjectPropertySelecto
     let status = unsafe {
         AudioObjectGetPropertyData(object, NonNull::from(&mut address), 0, null(), NonNull::from(&mut size), NonNull::from(&mut value).cast())
     };
-    check(selector, status)?;
+    let whole = size as usize == size_of::<*mut c_void>();
+    check(selector, if status == 0 && !whole { kAudioHardwareBadPropertySizeError } else { status })?;
     // Core Audio hands over ownership of the string.
     let text = NonNull::new(value).map(|value| unsafe { objc2_core_foundation::CFRetained::from_raw(value) });
     Ok(text.map(|text| text.to_string()).unwrap_or_default())

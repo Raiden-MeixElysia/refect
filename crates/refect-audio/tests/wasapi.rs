@@ -3,10 +3,13 @@
 
 use refect_audio::{AppStream, Handle, SAMPLE_RATE, system};
 use refect_dsp::{Band, BandKind, Preset};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
+use windows::core::HSTRING;
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
 
 fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
@@ -16,6 +19,9 @@ fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// What the process of an engine of its own does.
+const ROLE: &str = "REFECT_TEST_ROLE";
 
 struct Com;
 
@@ -47,8 +53,38 @@ fn default_volume() -> IAudioEndpointVolume {
     }
 }
 
+fn volume_of(id: &str) -> IAudioEndpointVolume {
+    unsafe {
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
+        devices.GetDevice(&HSTRING::from(id)).unwrap().Activate(CLSCTX_ALL, None).unwrap()
+    }
+}
+
 fn muted(volume: &IAudioEndpointVolume) -> bool {
     unsafe { volume.GetMute().unwrap().as_bool() }
+}
+
+/// Tests that run the engine take turns, since they share the default output.
+fn alone() -> MutexGuard<'static, ()> {
+    static ENGINE: Mutex<()> = Mutex::new(());
+    ENGINE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Puts the output's own mute back, however the test ends.
+struct Unmuted(IAudioEndpointVolume, bool);
+
+impl Unmuted {
+    fn begin(volume: IAudioEndpointVolume) -> Unmuted {
+        let was_muted = muted(&volume);
+        unsafe { volume.SetMute(false, std::ptr::null()).unwrap() };
+        Unmuted(volume, was_muted)
+    }
+}
+
+impl Drop for Unmuted {
+    fn drop(&mut self) {
+        check(unsafe { self.0.SetMute(self.1, std::ptr::null()) }.map_err(|e| e.to_string()));
+    }
 }
 
 struct Player(Child);
@@ -106,9 +142,91 @@ fn gain(engine: &Handle) -> f32 {
     20.0 * (output / input).log10()
 }
 
+/// Runs `an_engine_of_its_own` as `role` in a new process that keeps its list of muted outputs in `dir`.
+fn engine_process(role: &str, dir: &Path) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", "an_engine_of_its_own", "--ignored", "--nocapture"]).env(ROLE, role).env("LOCALAPPDATA", dir);
+    command
+}
+
+fn run_engine(role: &str, dir: &Path) {
+    let output = engine_process(role, dir).output().unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&output.stderr));
+}
+
+fn empty_dir(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    std::fs::create_dir_all(dir.join("refect")).unwrap();
+    dir
+}
+
+#[test]
+#[ignore = "runs in the processes that the tests below start"]
+fn an_engine_of_its_own() {
+    let Ok(role) = std::env::var(ROLE) else { return };
+    let _com = Com::enter();
+    let engine = Handle::spawn();
+    wait_for("the engine", || engine.status().state != 0);
+    assert_eq!(engine.status().state, 1, "{:?}", engine.status());
+    match role.as_str() {
+        "crash" => std::thread::sleep(Duration::from_secs(60)),
+        "choose" => {
+            let output = engine.device();
+            let list = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("refect/silenced.txt");
+            let captured = std::fs::read_to_string(&list).unwrap();
+            std::fs::write(&list, format!("{captured}\n{output}")).unwrap();
+            let volume = volume_of(&output);
+            unsafe { volume.SetMute(true, std::ptr::null()).unwrap() };
+            engine.set_device(&output).unwrap();
+            assert!(!muted(&volume), "Refect plays into an output it left muted");
+            assert_eq!(std::fs::read_to_string(&list).unwrap(), captured);
+        }
+        _ => assert!(!muted(&volume_of(&engine.device()))),
+    }
+}
+
+#[test]
+#[ignore = "mutes the default output and kills the engine"]
+fn an_output_left_muted_by_a_crash_is_unmuted_by_the_next_run() {
+    let _alone = alone();
+    let _com = Com::enter();
+    let output = Unmuted::begin(default_volume());
+    let dir = empty_dir("crash");
+    let crashing = Player(engine_process("crash", &dir).spawn().unwrap());
+    wait_for("the engine to mute", || muted(&output.0));
+    drop(crashing);
+    assert!(muted(&output.0), "the crash left nothing to repair");
+    run_engine("run", &dir);
+    assert!(!muted(&output.0));
+}
+
+#[test]
+#[ignore = "mutes both outputs"]
+fn refect_never_plays_into_an_output_it_left_muted() {
+    let _alone = alone();
+    let _com = Com::enter();
+    let _default = Unmuted::begin(default_volume());
+    let snapshot = system::snapshot().unwrap();
+    let guards: Vec<_> = snapshot.outputs.iter().map(|o| Unmuted::begin(volume_of(&o.name))).collect();
+    let dir = empty_dir("target");
+    let ids: Vec<_> = snapshot.outputs.iter().map(|o| o.name.as_str()).collect();
+    std::fs::write(dir.join("refect/silenced.txt"), ids.join("\n")).unwrap();
+    for output in &guards {
+        unsafe { output.0.SetMute(true, std::ptr::null()).unwrap() };
+    }
+    run_engine("run", &dir);
+    assert!(guards.iter().all(|output| !muted(&output.0)));
+    run_engine("choose", &dir);
+}
+
 #[test]
 #[ignore = "mutes the default output and plays a tone"]
 fn system_audio_is_equalized_bypassed_and_controlled_per_app() {
+    let _alone = alone();
     let _com = Com::enter();
     let before = system::snapshot().unwrap();
     println!("{before:#?}");

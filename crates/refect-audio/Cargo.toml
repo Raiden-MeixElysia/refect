@@ -22,6 +22,7 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSObject", "NSProcessInfo", "NSString", "NSUUID", "NSValue"] }
 
 [target.'cfg(windows)'.dependencies]
+refect-core = { path = "../refect-core" }
 windows = { version = "0.62.2", features = [
     "Win32_Devices_FunctionDiscovery",
     "Win32_Foundation",

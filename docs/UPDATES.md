@@ -1,26 +1,26 @@
 # App updates
 
-Refect checks GitHub Releases in the background when the installed version has not checked in the last six hours. Open **Settings → About → App updates** to check immediately or install a release. Network errors do not block audio or the rest of the app.
+Refect checks GitHub Releases (`latest.json`) once at startup and on demand with **Check for updates** in **Settings → About**. Network errors do not affect audio.
 
-When a newer supported release is available, Refect shows the version and release notes in About. Its system tray icon gets a small amber dot, the tooltip names the update, and the tray menu includes an **Update available** action. Choose **Install** to download the published Refect binary. The app checks the binary against GitHub's SHA-256 asset digest before writing it next to the current executable and atomically replacing the executable. Quit and reopen Refect to run the new version.
+When an update is available, the tray icon shows a dot, the tray tooltip names the version, and the tray menu adds an update item. Choosing **Install update** downloads the package, verifies its SHA-256 digest against `latest.json`, and stages a full replacement of the app. Choose **Restart Refect** to switch immediately, or let it apply on quit. If the install directory is not writable, **Open release page** opens the GitHub Release in your browser instead.
 
-The update is installed to the path from which Refect is running. The containing folder must be writable by the current user. If the install came from a system package manager or a protected folder, use that package manager or the GitHub release page instead.
+In-app updates are supported on Windows, macOS, and Linux. The manifest has no separate signature beyond the SHA-256 checksums. Users on 0.1.x must upgrade manually once.
 
 ## Supported packages
 
-The release workflow currently creates native Linux binaries for **x86_64** and **aarch64**. The desktop app and audio engine currently target Linux with PipeWire. Windows and macOS need their own audio backends, release packages, signing and updater flows before in-app updates can be enabled there. The update UI does not claim support for a platform until a matching release asset exists.
+Releases ship native packages for Linux (x86_64 and arm64 `.tar.gz`), macOS (x86_64 and arm64), and Windows (x86_64 `.zip`). `refect-cli` is not bundled in release archives and must be built with Cargo.
 
 ## Publishing a release
 
-Push a version tag such as `v0.2.0`. The release workflow builds the current Refect desktop app on native Linux runners, uploads one binary per supported architecture, and publishes the assets as a GitHub Release. GitHub exposes each uploaded asset's SHA-256 digest in release metadata; the app requires that digest before it will install an update.
+Ensure the version in `nsh.json` matches `Cargo.toml`, then push a `v<version>` tag:
 
 ```sh
 git tag v0.2.0
 git push origin v0.2.0
 ```
 
-Update the Cargo workspace version before tagging. Keep the tag version and `CARGO_PKG_VERSION` in sync. Review release notes and the Actions build result before announcing the release.
+The release workflow fails if the tag does not match `nsh.json`. It packages Linux (x86_64, arm64), Windows (x86_64), and macOS (x86_64, arm64), writes `latest.json`, and creates the GitHub Release.
 
 ## Recovery
 
-If download, digest validation or replacement fails, Refect keeps running the current binary and shows the error in **Settings → About**. Use the [GitHub Releases page](https://github.com/wixisse/refect/releases) to download a matching asset manually. User settings and saved presets live in the Refect config directory and are not part of the update.
+If applying a staged update on quit fails, Refect writes the error to its log, stays on the previous version on the next launch, and prompts for the update again. Other download, verification, or installation failures keep the current version and show the error in **Settings → About**. You can download packages manually from [GitHub Releases](https://github.com/wixisse/refect/releases). Settings and saved presets live in the config directory and are untouched.

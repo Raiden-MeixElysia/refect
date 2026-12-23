@@ -9,7 +9,7 @@ use refect_dsp::{Band, BandKind, Preset, DEFAULT_Q};
 use serde_json::{json, Value};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 const HELP: &str = r#"Refect control and preset tool
@@ -41,7 +41,7 @@ Live control (talks to the running Refect):
   app-mute <id> [on|off]         Mute/unmute (toggle without argument)
   app-volume <id> <percent>      Set an app's volume (0..100)
   save [name]                    Save the current working copy as a My preset
-  open                           Launch Refect detached if it is not running
+  open                           Launch Refect, or open its window if already running
 
 Presets on disk (work offline; notify a running Refect to rescan):
   create <name> [--preamp dB] [--band freq,gain[,q[,kind]]]...
@@ -420,52 +420,74 @@ fn import_from_args(file: &str, name: Option<&str>, select: bool) -> Result<(Val
     Ok((data, human))
 }
 
-fn launch_refect() -> Result<(Value, String), String> {
-    if app_running() {
-        return Ok((json!({"running": true, "launched": false}), "Refect is already running.".into()));
+/// Starts Refect, or asks the one that runs to show its window; `open` finishes by itself.
+#[cfg(target_os = "macos")]
+fn start_refect() -> Result<Option<Child>, String> {
+    let mut command = Command::new("open");
+    match std::env::var_os("REFECT_BIN") {
+        Some(app) => command.arg(app),
+        None => command.args(["-b", "io.github.wixisse.refect"]),
+    };
+    let output = command.output().map_err(|e| format!("open: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("open: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
-    let name = format!("refect{}", std::env::consts::EXE_SUFFIX);
-    let bin = if let Some(custom) = std::env::var_os("REFECT_BIN") {
-        PathBuf::from(custom)
-    } else {
-        let sibling = std::env::current_exe().ok().and_then(|exe| {
-            let candidate = exe.parent()?.join(&name);
-            candidate.exists().then_some(candidate)
-        });
-        sibling
-            .or_else(|| {
-                std::env::var_os("PATH").and_then(|paths| {
-                    std::env::split_paths(&paths)
-                        .map(|dir| dir.join(&name))
-                        .find(|p| p.is_file())
-                })
-            })
-            .ok_or("cannot find the Refect executable (set REFECT_BIN or use `cargo run -p refect`)")?
+    Ok(None)
+}
+
+/// The names of the app: a release ships `Refect`, `install.sh` links it as `refect`.
+#[cfg(target_os = "linux")]
+const APP_NAMES: [&str; 2] = ["Refect", "refect"];
+#[cfg(windows)]
+const APP_NAMES: [&str; 1] = ["Refect.exe"];
+
+/// Starts Refect, or asks the one that runs to show its window.
+#[cfg(not(target_os = "macos"))]
+fn start_refect() -> Result<Option<Child>, String> {
+    let find = |dir: PathBuf| APP_NAMES.iter().map(|name| dir.join(name)).find(|p| p.is_file());
+    let bin = match std::env::var_os("REFECT_BIN") {
+        Some(custom) => PathBuf::from(custom),
+        None => std::env::current_exe()
+            .ok()
+            .and_then(|exe| find(exe.parent()?.to_path_buf()))
+            .or_else(|| std::env::split_paths(&std::env::var_os("PATH")?).find_map(find))
+            .ok_or("cannot find the Refect executable (set REFECT_BIN or run nsh run)")?,
     };
-    let mut command = if std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).any(|d| d.join("setsid").is_file()))
-        .unwrap_or(false)
-    {
-        let mut c = Command::new("setsid");
-        c.arg(&bin);
-        c
-    } else {
-        Command::new(&bin)
-    };
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("launch {}: {e}", bin.display()))?;
+    let mut command = Command::new(&bin);
+    #[cfg(target_os = "linux")]
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        command.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+    }
+    let null = std::process::Stdio::null;
+    let child = command.stdin(null()).stdout(null()).stderr(null()).spawn();
+    child.map(Some).map_err(|e| format!("launch {}: {e}", bin.display()))
+}
+
+fn launch_refect() -> Result<(Value, String), String> {
+    let mut running = app_running();
+    let mut child = start_refect()?;
     let deadline = Instant::now() + Duration::from_secs(8);
     while Instant::now() < deadline {
-        if rpc(json!({"cmd": "ping"})).is_ok() {
+        let exited = match &mut child {
+            Some(child) => child.try_wait().map_err(|e| format!("wait for Refect: {e}"))?,
+            None => Some(ExitStatus::default()),
+        };
+        if let Some(status) = exited.filter(|status| !status.success()) {
+            return Err(format!("Refect exited early ({status})."));
+        }
+        let answers = rpc(json!({"cmd": "ping"})).is_ok();
+        if running && exited.is_some() {
+            return Ok((json!({"running": true, "launched": false}), "Asked running Refect to open its window.".into()));
+        }
+        if !running && answers {
             return Ok((json!({"running": true, "launched": true}), "Launched Refect.".into()));
         }
+        // The one that ran has quit, so the new process stays and becomes Refect.
+        running &= answers;
         std::thread::sleep(Duration::from_millis(80));
     }
-    Err("started Refect but its control socket did not answer within 8 seconds".into())
+    Err(if running { "New Refect process did not exit after 8 seconds; open request unconfirmed." } else { "started Refect but its control socket did not answer within 8 seconds" }.into())
 }
 
 /// The preset library; files that could not be read are named on stderr.

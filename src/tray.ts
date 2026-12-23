@@ -1,7 +1,7 @@
 import { computed, effect } from "nsh";
 import { Application, Tray } from "nsh/desktop";
-import icon from "../app/assets/icons/refect/refect-tray.svg";
-import updateIcon from "../app/assets/icons/refect/refect-tray-update.svg";
+import icon from "../assets/refect-tray.svg";
+import updateIcon from "../assets/refect-tray-update.svg";
 import { copy } from "./copy";
 import { setBypass, status } from "./session";
 import { update } from "./updates";

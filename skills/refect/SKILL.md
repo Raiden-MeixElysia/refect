@@ -6,13 +6,13 @@ license: MIT
 
 # Refect presets and control
 
-Refect is a PipeWire equalizer for Omarchy: a 10-band parametric EQ that sits on a virtual `refect` sink, with the system's hardware output behind it. Presets are plain JSON. A running app is controlled over a Unix socket by `refect-cli`; preset files can also be edited offline.
+Refect is a 10-band parametric equalizer for Windows, macOS 14.4+, and Linux (PipeWire, including Omarchy). On Linux, apps send audio to a virtual `refect` sink and Refect routes equalized audio to the hardware output; on Windows, Refect mutes and captures the system default output and plays to a second output (two outputs required, and the default output cannot be selected); on macOS, Refect captures app audio directly and plays to the chosen output (system audio recording permission is required on first use). Presets are plain JSON. A running app is controlled over a local control channel (a Unix socket on Linux and macOS, or a named pipe on Windows) by `refect-cli`; preset files can also be edited offline.
 
-In the app, **New preset** builds a sound from flat or the current preset, **Import JSON** loads a Refect JSON, EasyEffects JSON or AutoEQ file into the draft for review before saving, and the **Presets** menu above the sidebar filters the library (All, Only used, My presets, AutoEQ), sorts it, and switches between compact and detailed rows. Saved presets can be updated, duplicated or deleted from the title bar and Settings › Presets.
+In the app, **New preset** builds a sound from flat, the current preset, or **Import file** (Refect JSON, EasyEffects JSON, or AutoEQ text), and the options menu next to **Presets** in the sidebar filters the library (**Show**: `All`, `In use`, `My presets`, `AutoEQ`), sorts it (**Sort**), and switches **Rows** between `Compact` and `Detailed`. Saved presets can be updated or copied from the title bar and deleted from their sidebar row (hover or focus); installed community presets can also be removed from their row in **Library**.
 
 ## Preset format
 
-`~/.config/refect/presets/<slug>.json`:
+`$XDG_CONFIG_HOME/refect/presets/<slug>.json` (`~/.config/refect/presets/<slug>.json` on Linux and macOS, `%APPDATA%\refect\presets\<slug>.json` on Windows):
 
 ```json
 {
@@ -25,19 +25,19 @@ In the app, **New preset** builds a sound from flat or the current preset, **Imp
 }
 ```
 
-- Always 10 bands. Missing bands are filled with Off/neutral slots by the CLI and app.
-- `preamp`: -24..24 dB. Use it to recover headroom: about minus the largest boost, e.g. +6 dB boost → preamp -6.
-- `freq`: 20..20000 Hz. `gain`: -24..24 dB. `q`: 0.1..10 (roughly).
+- Always 10 bands. Missing bands are filled as 0 dB `Peaking` filters by the CLI and app.
+- `preamp`: -24..24 dB. Set it to roughly minus the peak of the combined response curve (not just the single highest band gain), since overlapping boosts add together.
+- `freq`: 20..20000 Hz. `gain`: -24..24 dB. `q`: 0.1..20.
 - `kind` in JSON: `Peaking`, `LowShelf`, `HighShelf`, `LowPass`, `HighPass`, `BandPass`, `Notch`, `AllPass`, `Off`. The CLI accepts friendly labels: `bell`, `lo-shelf`, `hi-shelf`, `lo-pass`, `hi-pass`, `bandpass`, `notch`, `allpass`, `off`.
-- Bands are processed in parallel, so frequency order does not matter, but keep them sorted for readability.
+- Bands are processed in series, so overlapping boosts add together; keeping bands sorted by frequency improves readability.
 
 ## Live control
 
-`refect-cli` talks to the running app at `$XDG_RUNTIME_DIR/refect.sock`:
+`refect-cli` talks to the running app over the local control channel (a Unix socket on Linux and macOS, or a named pipe on Windows; see `docs/CLI.md` Transport):
 
 ```sh
 refect-cli status                 # engine, preset, preamp, output, bands, apps
-refect-cli appearance             # resolved palette, color scheme, theme, font, corners, motion
+refect-cli appearance             # text summary of appearance (use --json for full fields)
 refect-cli presets                # installed library grouped by AutoEQ / My presets
 refect-cli catalog                # bundled AutoEQ presets and whether each is installed
 refect-cli install "Sennheiser HD 600"   # install a bundled AutoEQ preset into app + plugin
@@ -45,7 +45,7 @@ refect-cli remove "Sennheiser HD 600"   # remove it from the app + plugin (stays
 refect-cli preset "HD 600"        # select by exact or unique substring, case-insensitive
 refect-cli band 2 --freq 105 --gain 4 --q 0.7 --type lo-shelf
 refect-cli preamp -6
-refect-cli auto-preamp on         # keep the preamp trimmed so peaks stay at 0 dB
+refect-cli auto-preamp on         # trim preamp to curve peak (20 Hz-20 kHz, min -24 dB)
 refect-cli autoload "HD 600"      # load this preset when the current output becomes active
 refect-cli autoload off           # remove the current output's autoload link
 refect-cli autoload clear         # remove every autoload link
@@ -60,20 +60,20 @@ refect-cli output auto off        # keep the manually chosen output
 refect-cli apps                   # app streams; ids are used by the next two commands
 refect-cli app-volume 42 60
 refect-cli app-mute 42 on
-refect-cli open                   # launch Refect detached if it is not running
+refect-cli open                   # launch Refect, or open its window if already running
 ```
 
-Add `--json` anywhere for `{"ok":true,"data":...}` or `{"ok":false,"error":"..."}`. Mutating commands return the full status object, so one call tells you the resulting state. The running app mirrors the same status to `$XDG_CACHE_HOME/refect/status.json` (fallback `~/.cache/refect/status.json`) so the Omarchy plugin updates instantly.
+Add `--json` anywhere for `{"ok":true,"data":...}` or `{"ok":false,"error":"..."}`. Mutating commands return the full status object, so one call tells you the resulting state. The running app mirrors the same status to `$XDG_CACHE_HOME/refect/status.json` (`~/.cache/refect/status.json`) on Linux and macOS, or `%LOCALAPPDATA%\refect\status.json` on Windows, so integrations such as the Omarchy plugin update instantly.
 
 ### Presets, catalog and drafts
 
-- Bundled AutoEQ presets are **not installed by default**. Only installed AutoEQ names (tracked in `~/.config/refect/settings.json`) show in the app sidebar, `refect-cli presets` and the plugin; use `refect-cli catalog` and `refect-cli install/remove` to manage them.
-- Saved "My presets" JSON files in `~/.config/refect/presets/` always show.
+- Bundled AutoEQ presets are **not installed by default**. Only installed AutoEQ names (tracked in `$XDG_CONFIG_HOME/refect/settings.json`, default `~/.config/refect/settings.json`, on Linux and macOS, or `%APPDATA%\refect\settings.json` on Windows) show in the app sidebar, `refect-cli presets`, and the plugin; use `refect-cli catalog` and `refect-cli install/remove` to manage them.
+- Saved "My presets" JSON files in `$XDG_CONFIG_HOME/refect/presets/` (default `~/.config/refect/presets/`) on Linux and macOS, or `%APPDATA%\refect\presets\` on Windows, always show.
 - The app keeps per-preset drafts while it runs: switching presets preserves unsaved edits, edited presets get a pencil marker and a revert action, and `refect-cli reset [preset]` discards only that preset's edits.
 
 ### Appearance
 
-`refect-cli appearance` (and `status.appearance`) returns the resolved dark flag, `theme` (`system`, `dark`, `light`, `omarchy`), `theme_pack` (empty for Default or an extra theme id such as `dracula`), `theme_pack_name`, accent, corner factor, font, text scale, reduced-motion flag and the full color map. The app and Omarchy plugin share this palette; color scheme (System/Dark/Light/Omarchy) and the optional extra theme are independent choices (except Omarchy, which follows the live theme).
+`refect-cli appearance` prints a text summary. Use `refect-cli --json appearance` (or `status.appearance`) for the full fields: the resolved `dark` flag, `theme` (`system`, `dark`, `light`, or Linux-only `omarchy`), `theme_pack` (empty for Default or a theme id such as `dracula`), `theme_pack_name`, accent, corner factor, font, text scale, `reduced_motion`, and the full color map. The app and Omarchy plugin share this palette; color scheme and named theme are independent choices (except `Omarchy` on Linux, which follows the live theme).
 
 ## Offline preset work
 
@@ -89,7 +89,7 @@ refect-cli export "Bass lift" out.json --raw
 refect-cli delete "Bass lift"
 ```
 
-`import` sniffs the file: AutoEQ ParametricEQ text, EasyEffects JSON, or Refect JSON. It refuses to overwrite AutoEQ presets; only My presets with the same name are replaced. The app's **Import JSON** button uses the same parser and loads the file into the New preset draft so you can adjust it before saving.
+`import` sniffs the file: AutoEQ ParametricEQ text, EasyEffects JSON, or Refect JSON. It refuses to overwrite AutoEQ presets; only My presets with the same name are replaced. The app's **Import file** button uses the same parser and loads the file into the New preset draft so you can adjust it before saving.
 
 ## Making a preset that sounds good
 
@@ -102,18 +102,18 @@ refect-cli delete "Bass lift"
    - 4–8 kHz: sibilance/harshness; narrow cuts at 5–7 kHz.
    - 8–16 kHz: air; shelf boosts ≤3 dB.
 3. Use `bell` for narrow fixes, shelves for broad tonal balance, and leave unused bands `off`.
-4. Keep total boost modest and set preamp to the negative of the largest boost so the chain never clips. refect-cli auto-preamp on does this automatically and follows later edits; a manual refect-cli preamp takes over again.
+4. Keep total boost modest and set preamp to the negative of the combined response curve's peak (not a single band's gain, since bands run in series and overlapping boosts add). `refect-cli auto-preamp on` sets preamp to the negative of the 20 Hz–20 kHz curve peak (down to -24 dB) and follows later edits; it keeps the curve peak at or below 0 dB but does not guarantee every signal avoids clipping. A manual `refect-cli preamp` takes over again.
 5. Save with a descriptive name and verify with `refect-cli status` plus listening.
 
 AutoEQ presets already include their own preamp; import them rather than retyping curves.
 
 ## Troubleshooting
 
-- `Refect is not running`: run `refect-cli open`, or start Refect from the launcher.
-- No sound: check `refect-cli status` output is the intended hardware sink, bypass is off, and `refect-cli apps` shows streams routed to `refect`.
+- `Refect is not running`: run `refect-cli open` (launches Refect or brings its window to the front), or start Refect from the launcher.
+- No sound: check `refect-cli status` output is the intended device and bypass is off. On Linux, verify `refect-cli apps` shows streams routed to `refect`; on Windows, ensure at least two outputs exist and the selected output is not the system default (which Refect mutes and captures); on macOS, ensure system audio recording permission is granted.
 - A preset name is rejected: AutoEQ names are read-only; pick another name for My presets.
 - Changes do not appear in the window: `refect-cli rescan` (create/import/delete already do this).
-- Too many presets in the sidebar: open the Presets menu under the search box, choose **Only used** or **My presets**, or switch rows to Compact.
-- A bundled AutoEQ preset is missing: install it from the app's Preset library or with `refect-cli install <name>` (check the exact name with `refect-cli catalog`).
-- Window looks unexpectedly light: check `refect-cli appearance` — `theme` may be `light`, `system` on a light desktop, or the selected extra theme's light variant; pick Dark or Omarchy in Settings › Appearance.
+- Too many presets in the sidebar: open the options menu next to **Presets**, choose **Show → In use** or **My presets**, or switch **Rows** to **Compact**.
+- A bundled AutoEQ preset is missing: install it from **Library** or with `refect-cli install <name>` (check the exact name with `refect-cli catalog`).
+- Window looks unexpectedly light: check `refect-cli appearance` (or `refect-cli --json appearance` for full fields) — `theme` may be `light`, `system` on a light desktop, or the selected extra theme's light variant; pick Dark (or Omarchy on Linux) under Appearance in Settings.
 - Output keeps moving unexpectedly: `refect-cli output auto off` holds the selected device until it disappears; `refect-cli output auto on` follows the system default again.

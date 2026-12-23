@@ -20,7 +20,7 @@
 | A11 | `FaderBank` 量程固定 -60 到 +6 dB 且带主推子，Refect 每段为 -24 到 +24 dB | 不用 `FaderBank` 与 `GraphicEq`；10 段推子用 `Fader`，量程自设 |
 | A14 | `Fader` 只在拖动结束时上报 | 拖动中的实时发声由主曲线节点的手势事件驱动；`Fader` 松手后生效；T5 定型 |
 | A12 | `ely` 限制 L4：动画期间不逐帧写 signal | 曲线与频谱的驱动方式在 P3 测定，T5 定型 |
-| A13 | 组件库的 Mac 与 Omarchy 测试机需在远端写文件，与「只在项目目录下工作」冲突 | 不使用；macOS 与 Linux 由 fork 的 GitHub Actions 构建和测试，需实机授权的项目标 `[!]` |
+| A13 | 用户提供 Mac（macOS 27.2，arm64）与 Omarchy 实机，允许配置环境 | 用于实机构建与测试；所给的 Windows 地址就是本机；CI 继续作为三平台回归 |
 | A10 | 用户允许至多 5 个 agent，同时要求逐条过审 | 并行只发生在同一条任务内，各 agent 文件不重叠；条目之间串行 |
 | A15 | 文档写预设在 `$XDG_CONFIG_HOME/refect/presets`，旧代码固定用 `~/.config` | 以文档为准；Windows 用 `%APPDATA%\refect` 与 `%LOCALAPPDATA%\refect`；macOS 与 Linux 同路径 |
 | A16 | 旧 `app/` 依赖 PipeWire，本机不能编译 | 由 Linux CI 编译检查；T12 删除 |
@@ -276,11 +276,29 @@
     1. `ext/refect-native/src/session.rs`：macOS 控制通道持续绑定失败时不启动音频，但第二个进程仍留下窗口和托盘
     2. `ext/refect-native/src/session.rs`：macOS 运行中监听线程退出后，音频继续；再启动的进程会清掉旧套接字并启动第二套音频引擎
     3. `src/tray.ts`：预设名有 10 万个字符时，逐字截短的计算量过大，界面会卡住
-- [ ] T12 删除 Rune 应用与旧依赖；更新 README、docs、install.sh；用 `app.screenshot` 场景替代 `--snap` 并重出截图
+- [!] T12 删除 Rune 应用与旧依赖；更新 README、docs、install.sh；用 `app.screenshot` 场景替代 `--snap` 并重出截图
+  - `HANDOFF-HUMAN.md` 与 `HANDOFF-AI.md` 是带日期的交接记录，描述旧应用，保留原文不改
+  - Linux 包的可执行文件是 `Refect`，必须与 `nsh/` 同目录；`install.sh` 装到 `~/.local/share/refect/app`，`~/.local/bin/refect` 是链接；发布包不含 `refect-cli`
+  - 外观 JSON 与旧界面的对比测试随旧应用删除，最后一次通过见 T4
+  - `refect-cli open` 在 Refect 已运行时打开它的窗口：Windows 与 Linux 再启动一次，由单实例转交；macOS 用 `open`，因为那里第二个进程只会退出。T11 起关窗后留在托盘，旧实现只回答「已在运行」
+  - `refect-cli open` 等新进程的结局：以 0 退出报「已请求」，非零退出、启动不了、8 秒不退出都报错；不能确认窗口已出现，文案不作此断言。Linux 与 Windows 先找 `Refect`，Linux 再找 `refect`
+  - 已测：Omarchy 上七种结局（未运行、已运行，各含路径不存在与提前失败，加 CLI 旁只有 `Refect`、新进程不退出），第二个实例约 30 ms 以 0 退出；本机 Windows 的路径不存在与提前失败；macOS 的启动与路径不存在
+  - 未测：Windows 打包版的转交退出码，依据是 NSH 源码 `linking.rs` 与 `app.rs`：原实例确认收到后才以 0 退出；macOS 已运行时再 `open` 遇到 T13 的录音授权卡顿，报控制通道无应答
+  - `install.sh` 先复制新版本再替换旧版本；命令行用 `cargo install` 构建，不受 `target-dir` 影响；插件启用与 shell 重启失败会给出警告
+  - Omarchy 实机运行 `install.sh` 成功；新插件要先 `omarchy-shell shell rescanPlugins` 才能启用，旧脚本吞掉了这个错误
+  - Omarchy 实机：引擎运行，关窗后引擎继续，`refect-cli open` 打开窗口，退出后恢复默认输出；CI run 51368583228 的 Linux 与 Windows 通过
+  - `docs/images` 由 `shots.test.tsx` 在真实 Windows 窗口拍出：主界面、设置、窄窗口、主题用固定数据；`catalog.png` 会读真实在线目录与缓存，见未解决第 2 条；删去不再使用的 `bands.png` 与 `settings.png`；`plugin-bar.png` 是 Omarchy 面板，未变
+  - 三轮复审未过，未解决：
+    1. `crates/refect-cli/src/main.rs` `launch_refect`：原实例一次 `ping` 超时后又恢复时，新进程还没退出就报「Launched」，绕过退出码与 8 秒检查
+    2. `shots.test.tsx`：预设库的两个场景等 `Sennheiser HD 650`，它是内置预设，不能证明在线目录已加载；断网时不会失败，联网时可能在加载完成前拍图；`docs/ARCHITECTURE.md` 的截图说明与此不符
+    3. `skills/refect/SKILL.md` 第 105 行与 CLI 帮助：自动前级最低 -24 dB，重叠提升超过 24 dB 时曲线峰值仍高于 0 dB，文案却称不超过
 
 ### 7 终验
 
-- [ ] T13 Windows 实机测试与截图检查；macOS、Linux CI 结果汇总
+- [ ] T13 Windows、macOS、Omarchy 实机测试与截图检查；CI 结果汇总
+  - 两台实机的检出与 NSH 0.10.1 在 `~/refect-dev`，不改机器上已有的 NSH 0.11
+  - 待修：macOS 首次启动等待用户回答录音授权时，`AudioDeviceCreateIOProcID` 阻塞；`Handle::set_device` 等音频线程回答，会话线程随之停住，命令超时，应用退不出。实机采样证实；CI 预先写了授权，测不出
+  - 待修：宽 780、高 820 时，「Apps」区域的底边切掉第二个应用的静音按钮（T12 截图时发现，属 T10 布局）
 - [ ] T14 终审通过后，从 fork 的 `elynsh-rewrite` 向 `wixisse/refect` 的 `main` 开 PR；标题与正文由 writer 写，不加署名
 
 ## 验收

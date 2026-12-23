@@ -1,25 +1,21 @@
 # Refect
 
-Refect is a desktop equalizer for shaping system audio with a 10-band parametric editor, live output routing, and a searchable library of downloadable presets. It includes a command-line interface and works with Omarchy through optional panel and live-theme integration.
+Refect is a desktop 10-band parametric equalizer for Windows, macOS 14.4+, and Linux (PipeWire, including Omarchy). The UI is built with NSH 0.10.1 (TSX) and ELY NSH UI; the audio engine and state are Rust.
 
 ![Refect equalizer](docs/images/eq.png)
 
 ## Features
 
-- 10-band parametric EQ with response curve, faders, band inspector, preamp, bypass, and auto preamp
-- PipeWire engine with live output/device switching and automatic output follow; a background worker polls hardware so the window never blocks
-- Preset library: bundled AutoEQ corrections stay hidden until you install them; a downloadable OPRA catalog adds 12,594 headphone EQ profiles without placing them in the app binary
-- Per-preset drafts: switching presets keeps unsaved edits; edited presets show a pencil and a revert action only when they differ from the saved copy
-- Sidebar can be hidden and kept hidden; narrow or tiled windows collapse it into a floating drawer and move title actions into an overflow menu
-- Appearance: color scheme (System, Dark, Light, Omarchy), 46 extra named themes with a searchable dropdown picker and color preview strips, accent, interface font, text size, corner radius, animated sidebar, graph toggles, and reduced motion; Vercel is the first-run theme
-- Live Omarchy theme following; the app and plugin share the same resolved palette, corners, font and text scale
-- Soft theme-accent glow behind the main workspace and plugin header, with a plain sidebar and crisp text
-- Preset library view to install/remove bundled AutoEQ presets from the app and plugin
-- Omarchy bar plugin with quick preset switching, bypass, auto preamp, output selection, auto output, and autoload controls
-- `refect-cli` for scripting and IPC control of the running app, plus offline preset editing
-- Simple preset creation with an Advanced section for the graph and exact filter controls
-- GitHub release checks with an integrity-verified Linux in-app update flow and tray indicator
-- Single running instance and one tray icon
+- 10-band parametric EQ with response curve, faders, band controls, preamp, bypass, and auto preamp
+- Live output routing and per-app volume/mute on Linux (PipeWire virtual sink `Refect`), Windows (loopback from muted default output to a second output), and macOS 14.4+ (Core Audio process tap)
+- Preset library with bundled AutoEQ presets and an optional online OPRA catalog of 12,594 headphone profiles loaded in batches of 100
+- Per-preset drafts with revert, save changes, save as copy, delete confirmation, and EasyEffects JSON export
+- Collapsible preset sidebar that becomes a floating drawer below 1100 px width, with overflow preset actions and a 480 px minimum width
+- Single-page Settings with searchable theme gallery (`Default` and 46 themes, `Vercel` on first run), color scheme, accent, Sans/Mono font, text size, equalizer display toggles, and reduced motion
+- Optional Omarchy bar plugin and live Omarchy theme following on Linux
+- `refect-cli` for live control and offline preset editing
+- Automatic GitHub Releases update checks with SHA-256 verification and tray indicators
+- Single window instance with system tray persistence on close
 
 | Response curve | Extra theme picker |
 | --- | --- |
@@ -33,7 +29,7 @@ Refect is a desktop equalizer for shaping system audio with a 10-band parametric
 | --- | --- |
 | ![Narrow layout](docs/images/narrow.png) | ![Narrow drawer open](docs/images/narrow-drawer.png) |
 
-Extra themes apply everywhere in the window and plugin:
+Extra themes apply across the window and Omarchy plugin:
 
 ![Matrix extra theme](docs/images/themes-matrix.png)
 
@@ -41,42 +37,31 @@ More screenshots are in [docs/images](docs/images/).
 
 ## Requirements
 
-- Linux with PipeWire (`libpipewire-0.3` development headers, usually `pipewire` on Arch)
-- Rust toolchain and `pkg-config`
-- Optional: Omarchy for the bar plugin and live Omarchy theme following
+- Rust stable 1.97+ and NSH CLI 0.10.1
+- Submodule `vendor/ely`: `git submodule update --init --depth 1`
+- Linux: PipeWire, `pipewire-pulse`, `pactl` (`pulseaudio-utils` on Debian/Ubuntu, `libpulse` on Arch), `clang`, `libclang-dev`, `libpipewire-0.3-dev`, `pkg-config`, `libgtk-4-dev` (Debian/Ubuntu package names)
+- Windows: at least two audio outputs (Refect mutes the system default output and routes to another output)
+- macOS: macOS 14.4+ and system audio recording permission on first launch
 
 ## Build and run
 
 ```sh
-cargo build --release
-./target/release/refect
-
-# In another terminal
-./target/release/refect-cli --help
+git submodule update --init --depth 1
+nsh run
+cargo build --release -p refect-cli
 ```
 
-Running `refect` again while an instance is running exits with
-`refect: already running`; use the existing window or `refect-cli open`.
+Closing the window keeps audio running in the system tray. Launching Refect again focuses the existing window on Windows and Linux; on macOS the second process exits.
 
 ## Install
 
-```sh
-./install.sh
-```
+On Linux, `./install.sh` packages the app into `~/.local/share/refect/app`, places `refect` and `refect-cli` in `~/.local/bin`, and installs icons, the desktop launcher, and the agent skill (`BIN_DIR`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME` apply). When Omarchy is detected, it also installs the bar plugin and restarts the shell.
 
-The installer builds the release binaries and installs them into `~/.local/bin`
-(`BIN_DIR` overrides this), installs the app icon, a `.desktop` launcher pointing at the
-installed binary, and the Refect agent skill (`skills/refect/SKILL.md` →
-`~/.config/opencode/skills/refect/SKILL.md`), and:
-
-- **On Omarchy** (`/usr/share/omarchy`, `OMARCHY_PATH`, or an `omarchy` command): also copies the plugin into `~/.config/omarchy/plugins/othmane.refect`, validates it with `omarchy plugin validate`, places it on the right of the bar, and restarts the shell.
-- **Without Omarchy**: installs the standalone app, CLI, icons, launcher and preset skill only and skips the plugin step.
-
-Omarchy's shell disables QML hot-reload, so after plugin updates run `omarchy-restart-shell` to load fresh code.
+Release archives (Windows x86_64 zip, macOS and Linux x86_64/arm64) do not include `refect-cli`; build it with Cargo.
 
 ## Themes and appearance
 
-The Appearance tab has a **Color scheme** row (System, Dark, Light, Omarchy) and, when not in Omarchy, a **Theme** row with a compact dropdown. It shows a preview strip, the active theme name and a chevron; the menu is searchable and lists **Default** plus 46 extra themes with preview strips. **Vercel** is selected on first run; **Default** uses the built-in palette and your accent, while an extra theme supplies its own palette and accent. An **Animated sidebar** toggle sits alongside the font, size and corner controls. See [docs/THEMES.md](docs/THEMES.md).
+Settings has a searchable theme gallery with `Default` and 46 named themes, each shown with a color strip. `Vercel` is active on first run. When a named theme is selected, the accent row shows its color and `From <theme>`. On Linux, the `Omarchy` color scheme and corner radius controls are also available. See [docs/THEMES.md](docs/THEMES.md).
 
 ## CLI examples
 
@@ -88,14 +73,14 @@ refect-cli bypass on
 refect-cli preset "Sennheiser HD 600"
 refect-cli output next
 refect-cli auto-preamp on
-refect-cli autoload "Built-in Speaker" "Sennheiser HD 600"
+refect-cli autoload "Sennheiser HD 600"
 ```
 
 See [docs/CLI.md](docs/CLI.md) for the full command list and JSON formats.
 
 ## Documentation
 
-The full manual is a GitHub Pages site built from `docs/`: **[Refect Documentation](https://wixisse.github.io/refect/)**. The docs workflow deploys updates from `main`.
+The full manual is published at **[Refect Documentation](https://wixisse.github.io/refect/)**.
 
 - [Preset guide](docs/PRESETS.md) — browse, install, create, edit and remove presets
 - [JSON guide](docs/JSON.md) — preset formats, settings and runtime status data
@@ -107,18 +92,20 @@ The full manual is a GitHub Pages site built from `docs/`: **[Refect Documentati
 - [docs/PLUGIN.md](docs/PLUGIN.md) — Omarchy plugin install, controls, sync and troubleshooting
 - [docs/images](docs/images/) — screenshots
 
-Settings live in `~/.config/refect/settings.json`; saved presets live in `~/.config/refect/presets/`; the running app mirrors status to `~/.cache/refect/status.json` for the plugin.
+Settings and presets live in `$XDG_CONFIG_HOME/refect` (`~/.config/refect`) on Linux and macOS, or `%APPDATA%\refect` on Windows. Status cache lives in `$XDG_CACHE_HOME/refect` (`~/.cache/refect`) or `%LOCALAPPDATA%\refect`.
 
 ## Repository layout
 
-- `app/` — Rune desktop application, UI, IPC server, preferences, theme data, and assets
-- `crates/refect-dsp/` — parametric band and response math
-- `crates/refect-audio/` — PipeWire engine and system snapshot helpers
+- `App.tsx`, `Main.tsx`, `src/` — NSH 0.10.1 desktop UI, tray, updates, and session bridge
+- `ext/refect-native/` — Rust native module for TSX (session thread, commands, online catalog)
+- `crates/refect-core/` — preset library, settings, state machine, themes, and local control channel
+- `crates/refect-dsp/` — parametric filters and preset formats
+- `crates/refect-audio/` — audio engine with per-platform backends
 - `crates/refect-cli/` — command-line client
+- `vendor/ely/` — ELY NSH UI component library submodule
 - `plugins/othmane.refect/` — Omarchy bar plugin source
-- `skills/refect/` — agent skill for operating Refect with `refect-cli`
-- `docs/` — architecture, theme, CLI and plugin docs with screenshots
-- `scripts/fetch_autoeq.py` — preset data fetch helper
+- `skills/refect/` — agent skill for `refect-cli`
+- `docs/` — manual and screenshots
 
 ## License
 

@@ -20,6 +20,8 @@ A preset has a name, a preamp in dB, and an array of filters:
 
 `kind` uses one of these enum names: `Off`, `Peaking`, `LowShelf`, `HighShelf`, `LowPass`, `HighPass`, `BandPass`, `Notch`, or `AllPass`. `freq` is in Hz; `gain` is in dB; `q` controls filter width (shelf filters use it as the shelf slope in this DSP implementation).
 
+An optional `catalog_id` string is written when an online catalog preset is installed so Refect can match the saved file back to its catalog record.
+
 The editor displays 10 bands. When a preset has more than 10, Refect keeps the 10 strongest non-off filters and sorts them by frequency. Missing bands are filled flat. Values are normalized to frequency 20–20,000 Hz, gain −24–24 dB, and Q 0.1–20.
 
 ## EasyEffects JSON
@@ -49,23 +51,33 @@ refect-cli import ./ParametricEQ.txt "My headphones" --select
 
 ## Settings and status JSON
 
-Preferences are stored in `$XDG_CONFIG_HOME/refect/settings.json` (normally `~/.config/refect/settings.json`). It includes appearance choices, UI behavior, installed bundled AutoEQ preset names, and per-output autoload links. Saved presets are separate files under `presets/`.
+Preferences live in `settings.json` inside the config directory (`$XDG_CONFIG_HOME/refect` or `~/.config/refect` on Linux and macOS; `%APPDATA%\refect` on Windows). It stores appearance choices, equalizer display options, installed bundled AutoEQ names, and per-output autoload links. Saved presets are stored under `presets/`.
 
-The app writes a live status mirror at `$XDG_CACHE_HOME/refect/status.json` (normally `~/.cache/refect/status.json`). The CLI returns the same envelope with `--json`:
+The running app writes `status.json` atomically on change in the cache directory (`$XDG_CACHE_HOME/refect` or `~/.cache/refect` on Linux and macOS; `%LOCALAPPDATA%\refect` on Windows). `refect-cli --json status` returns the same envelope:
 
 ```json
 { "ok": true, "data": { "engine": "running", "preset": {}, "outputs": [], "apps": [], "library": [] } }
 ```
 
-The `data` object includes the active preset/bands, outputs, playback apps, installed library entries, bypass and auto-preamp state, per-output autoload links, and resolved appearance colors. Treat it as read-only runtime state.
+In addition to `engine`, `preset`, `bypass`, `auto_preamp`, `auto_output`, `output`, `outputs`, `apps`, `library`, `autoload`, and `appearance`, `data` contains:
+
+- `error`: current highest-priority error message, or `null`
+- `linked`: whether the current output's autoload link matches the open preset
+- `creating`: whether the preset creation view is active
+- `look`: saved appearance and equalizer display settings
+- `preset_list`: `{ "filter", "sort", "compact", "shown", "counts" }`, where `shown` lists each displayed item's `index` field from `library[]` in display order
+- `library[]`: includes `file`, `catalog_id`, and `preamp`
+- `preset.opened`: counter incremented when another preset is opened (saving the current preset as a copy does not increment it)
+
+Treat `status.json` as read-only runtime state.
 
 ## File locations
 
-| File or directory | Purpose |
-| --- | --- |
-| `~/.config/refect/settings.json` | User preferences and installed-preset names |
-| `~/.config/refect/presets/*.json` | Saved and imported presets (`My presets`) |
-| `~/.cache/refect/status.json` | Live status mirror for integrations |
-| `$XDG_RUNTIME_DIR/refect.sock` | Local live-control socket |
+| Purpose | Linux / macOS | Windows |
+| --- | --- | --- |
+| Settings | `$XDG_CONFIG_HOME/refect/settings.json` (`~/.config/refect/settings.json`) | `%APPDATA%\refect\settings.json` |
+| Saved presets (`My presets`) | `$XDG_CONFIG_HOME/refect/presets/*.json` | `%APPDATA%\refect\presets\*.json` |
+| Live status mirror | `$XDG_CACHE_HOME/refect/status.json` (`~/.cache/refect/status.json`) | `%LOCALAPPDATA%\refect\status.json` |
+| Control channel | Linux: `$XDG_RUNTIME_DIR/refect.sock` (fallback `/tmp/refect-<uid>.sock`); macOS: `/tmp/refect-<uid>.sock` | `\\.\pipe\refect-<user SID>` |
 
 See [Presets](PRESETS.html) for create, import, edit, install and remove instructions.

@@ -14,13 +14,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install PipeWire and build dependencies
-        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev libpipewire-0.3-dev libxkbcommon-dev pkg-config pipewire pipewire-pulse wireplumber pulseaudio-utils dbus
+        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev libpipewire-0.3-dev pkg-config pipewire pipewire-pulse wireplumber pulseaudio-utils dbus
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build tests
         run: cargo test --locked -p refect-audio -p refect-core -p refect-dsp -p refect-cli -p refect-native --no-run
-      - name: Compare the Rune app's appearance with the shared one
-        run: cargo test --locked -p refect appearance_parity
       - name: Drive a session with the command-line client
         run: |
           cargo build --locked -p refect-cli

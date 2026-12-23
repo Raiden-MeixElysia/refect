@@ -9,3 +9,6 @@ license.workspace = true
 refect-core = { path = "../refect-core" }
 refect-dsp = { path = "../refect-dsp" }
 serde_json = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

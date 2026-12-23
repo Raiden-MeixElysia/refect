@@ -2,44 +2,30 @@
 
 Refect has two independent appearance choices:
 
-1. **Color scheme**: where light/dark comes from — `System`, `Dark`, `Light`, or
-   `Omarchy`.
-2. **Extra theme**: an optional named palette (46 themes) that can be used in any
-   color scheme except Omarchy. `Default` means no extra theme; `Vercel` is the
-   first-run default and remains available in the picker.
+1. **Color scheme**: `System`, `Dark`, `Light`, or `Omarchy` (Linux only).
+2. **Theme**: `Default` or one of 46 named themes, available in every color scheme except Omarchy. `Vercel` is active on first run.
 
-Changing an extra theme never changes the color scheme and vice versa.
+Changing a theme does not change the color scheme, and changing the color scheme does not change the theme.
 
 ## Color scheme
 
 | Scheme | Behavior |
 | --- | --- |
-| `System` | Follow the desktop's light/dark preference (read from the desktop settings portal). The selected extra theme (Vercel on first run) supplies its palette; Default uses the built-in palette and your accent. |
-| `Dark` | Always the dark palette. |
-| `Light` | Always the light palette. |
-| `Omarchy` | Follow the theme Omarchy currently has selected, live. The app checks `~/.local/state/omarchy/current/theme/colors.toml` every 750 ms and whenever settings change, reparsing only when the theme files change. Accent, surfaces, status colors and the plugin all follow it. If the theme file is missing mid-update, the app keeps a built-in dark palette briefly rather than flashing light. |
+| `System` | Follows the desktop light/dark preference. The selected theme (`Vercel` on first run) supplies its palette; `Default` uses the built-in palette and chosen accent. |
+| `Dark` | Always uses the dark palette. |
+| `Light` | Always uses the light palette. |
+| `Omarchy` | Linux only. Follows the active Omarchy theme (`~/.local/state/omarchy/current/theme/colors.toml`) live, sharing accent, surfaces, and status colors with the plugin. |
 
-Omarchy mode hides the extra theme row and the accent swatches; the theme's own accent is
-used. `System` in a light desktop is intentionally light; pick `Dark` or `Omarchy`
-for a dark window.
+Omarchy mode hides the theme gallery and accent swatches and uses the theme's own accent.
 
 ## Extra themes
 
-When the color scheme is not Omarchy, the Appearance settings show a **Theme** row with a
-compact trigger: a five-band preview strip, the active theme name and a chevron. Clicking
-opens an anchored, searchable menu (search by name or id) with a preview strip for every
-entry:
+When the color scheme is not Omarchy, the single-page Settings view shows a searchable theme ribbon gallery listing `Default` and 46 named themes:
 
-- `Default` — no extra theme; uses the built-in light/dark palette with your chosen
-  accent (Amber, Blue, Teal or Rose). The accent swatches are visible.
-- 46 extra themes — each has its own light and dark palette and accent. The picker
-  applies whichever variant matches the resolved light/dark state. While an extra theme
-  is active the accent row shows `From <theme>` instead of swatches.
+- `Default` — uses the built-in light/dark palette with your chosen accent (`Amber`, `Blue`, `Teal`, or `Rose`).
+- 46 named themes — each provides light and dark variants and its own accent. While a named theme is active, the accent row shows its color and `From <theme>`.
 
-On first run Refect selects **Vercel**. Selecting a theme closes the menu and persists
-`theme_pack` in `settings.json`. Search with no matches shows a "No themes match" row.
-`Reset appearance` restores the first-run defaults (including Vercel) and closes the
-picker.
+`Vercel` is selected on first run and restored by **Reset to defaults**.
 
 ![Appearance settings with the extra theme picker open](images/appearance.png)
 
@@ -64,52 +50,31 @@ Ids are the lowercase slugs used in `theme_pack` (shown in parentheses):
 `shadesofpurple`, `solarized`, `synthwave84`, `tokyonight`, `vercel`, `vesper`,
 `vscode`, `witchhazel`, `zenburn`.
 
-The palette data lives in `app/src/theme_data.rs`. Each `ThemePack` stores `light`
-and `dark` surface/text/accent/status colors plus two syntax tints used only for
-preview strips. Missing deep backgrounds, hover surfaces and faint text are derived in
-`view::extra_palette` so every theme has distinct page, card, raised and hover surfaces
-in both modes.
+The palette data lives in `crates/refect-core/src/themes.rs`. Each theme stores light and dark surface, text, accent, and status colors along with preview strip colors used by the gallery.
 
 ### Preview strips
 
-Every theme row and the trigger draw a 36×11 rounded strip in five adjacent bands:
-
-1. page background,
-2. card/panel surface,
-3. raised surface,
-4. first syntax tint (or accent for Default),
-5. second syntax tint (or success color for Default).
-
-This mirrors the compact theme pickers of code editors and makes themes easy to scan.
+Each entry in the theme gallery displays a five-band color strip showing the theme's page background, panel surface, raised surface, and accent/preview tones so themes can be compared at a glance.
 
 ### Applying an extra theme
 
 ![Matrix extra theme applied](images/themes-matrix.png)
 
-An extra theme replaces all roles used by the window and the plugin: page/card/raised
-surfaces, rail, text/muted/faint, borders, hover/press/track, accent and status colors.
-The main workspace and plugin header add a broad, low-opacity radial glow in the resolved
-accent color. The sidebar and dock keep plain surfaces from `status.appearance`.
+A named theme replaces the window and plugin color roles: page, panel, raised surfaces, borders, text, controls, accent, and status colors. The desktop window uses flat theme surfaces without glow or gradients. On Linux, the Omarchy plugin header keeps its soft theme-accent glow while reading the same resolved palette from `status.appearance`.
 
 ## Other appearance controls
 
-- **Accent color** — Amber, Blue, Teal, Rose for the built-in palette; replaced by the
-  theme accent when an extra theme or Omarchy is active.
-- **Interface font** — Sans, Poppins, Noto, Mono. Mono keeps tabular figures for readouts.
-- **Text size** — Small (0.94×), Default (1×), Large (1.06×). Layouts wrap/truncate
-  instead of colliding and the settings card scrolls when needed.
-- **Corner radius** — Sharp, Soft, Round; applies to cards, buttons, fields, switches
-  and the plugin popup through `corner_factor`.
-- **Graph display** — grid, preamp line, curve fill and spectrum toggles.
-- **Animated sidebar** — glide the preset sidebar open and closed with a critically
-  damped spring instead of snapping. Window resizing and sidebar motion snap when reduced
-  motion is active or this setting is off.
-- **Reduced motion** — follows the desktop preference and is shared with the plugin.
+- **Accent**: `Amber`, `Blue`, `Teal`, or `Rose` when using `Default`; displays the theme's accent and `From <theme>` when a named theme is active.
+- **Font**: `Sans` or `Mono`.
+- **Text size**: `Small`, `Default`, or `Large`.
+- **Corners**: `Sharp`, `Soft`, or `Round`. Shown on Linux only, and affects only the Omarchy panel.
+- **Equalizer**: toggles for `Grid`, `Preamp line`, `Curve fill`, `Spectrum`, spectrum style (`Bars`, `Line`, `Mirror`), and `Auto preamp`.
+- **Sidebar animation**: toggles animated sidebar and drawer transitions.
+- **Reduced motion**: follows the system reduced-motion preference and propagates it to the Omarchy plugin.
 
 ## Appearance data contract
 
-`refect-cli appearance` and the plugin consume the same JSON produced by
-`view::appearance_data`:
+`refect-cli --json appearance` and the plugin consume the same JSON produced by `crates/refect-core/src/appearance.rs` (colors use `#aarrggbb`, alpha first); `refect-cli appearance` prints a text summary:
 
 - `dark`: resolved light/dark flag
 - `theme`: `system` | `dark` | `light` | `omarchy`

@@ -1,8 +1,6 @@
 # refect-cli
 
-`refect-cli` talks to the running Refect window over a Unix socket and also works
-offline for preset files. Add `--json` anywhere for machine-readable output:
-`{"ok":true,"data":...}` or `{"ok":false,"error":"..."}`.
+`refect-cli` talks to the running Refect app over a local control channel (a Unix socket on Linux and macOS, or a named pipe on Windows; see [Transport](#transport)) and also works offline for preset files. Add `--json` anywhere for machine-readable output: `{"ok":true,"data":...}` or `{"ok":false,"error":"..."}`.
 
 Run `refect-cli --help` for the built-in summary.
 
@@ -10,21 +8,19 @@ This CLI reference is also available in the [Refect documentation website](index
 
 ## Transport
 
-- Socket: `$XDG_RUNTIME_DIR/refect.sock`; if `XDG_RUNTIME_DIR` is unset,
-  `/tmp/refect-<uid>.sock`.
-- Live commands fail with `Refect is not running` when no app is listening. Use
-  `refect-cli open` to launch the app detached (the app refuses a second instance).
-- Every state-changing command returns the full status object, so one call tells you the
-  resulting state.
-- The running app also mirrors status to the Omarchy panel at
-  `$XDG_CACHE_HOME/refect/status.json` (fallback `~/.cache/refect/status.json`),
-  atomically on change.
+- **Linux**: Unix socket at `$XDG_RUNTIME_DIR/refect.sock`, or `/tmp/refect-<uid>.sock` when `XDG_RUNTIME_DIR` is unset.
+- **macOS**: Unix socket at `/tmp/refect-<uid>.sock`.
+- **Windows**: named pipe `\\.\pipe\refect-<user SID>`, accessible only to the current user.
+- Protocol: one JSON request per line, one JSON reply per line.
+- Live commands fail when Refect is not running. Use `refect-cli open` to launch Refect detached, or bring its window to the front if it is already running (including when minimized to the tray).
+- State-changing commands return the full status object.
+- The running app mirrors status atomically on change to `$XDG_CACHE_HOME/refect/status.json` (`~/.cache/refect/status.json`) on Linux and macOS, or `%LOCALAPPDATA%\refect\status.json` on Windows.
 
 ## Live control
 
 ```sh
 refect-cli status                         # engine, preset, bands, outputs, apps
-refect-cli appearance                     # resolved palette, corners, font, text scale
+refect-cli appearance                     # text summary of appearance (use --json for full fields)
 refect-cli presets                        # installed AutoEQ + saved presets
 refect-cli catalog                        # bundled AutoEQ catalog + install state
 refect-cli install "Sennheiser HD 600"    # install AutoEQ preset into app + plugin
@@ -36,7 +32,7 @@ refect-cli reset                          # discard edits to the selected preset
 refect-cli reset "HD 600"                 # discard edits for one preset
 refect-cli revert "HD 600"                # alias for reset on that preset
 refect-cli preamp -6                      # -24..24 dB
-refect-cli auto-preamp on                 # keep preamp trimmed so peaks stay at 0 dB
+refect-cli auto-preamp on                 # trim preamp to curve peak (20 Hz-20 kHz, min -24 dB)
 refect-cli autoload "HD 600"              # autoload for the current output
 refect-cli autoload off                   # unlink the current output
 refect-cli autoload clear                 # remove every autoload link
@@ -50,13 +46,10 @@ refect-cli apps                           # app streams with ids
 refect-cli app-volume 42 60               # 0..100 percent
 refect-cli app-mute 42 on                 # or without on/off to toggle
 refect-cli save "My tuning"               # save working copy as a My preset
-refect-cli open                           # launch Refect detached if closed
+refect-cli open                           # launch Refect, or open its window if already running
 ```
 
-Band types: `bell`, `lo-shelf`, `hi-shelf`, `lo-pass`, `hi-pass`, `bandpass`,
-`notch`, `allpass`, `off` (JSON kinds: `Peaking`, `LowShelf`, `HighShelf`,
-`LowPass`, `HighPass`, `BandPass`, `Notch`, `AllPass`, `Off`). Ranges: frequency
-20..20000 Hz, gain -24..24 dB, Q ~0.1..10, 10 bands total.
+Band types: `bell`, `lo-shelf`, `hi-shelf`, `lo-pass`, `hi-pass`, `bandpass`, `notch`, `allpass`, `off` (JSON kinds: `Peaking`, `LowShelf`, `HighShelf`, `LowPass`, `HighPass`, `BandPass`, `Notch`, `AllPass`, `Off`). Ranges: frequency 20..20000 Hz, gain -24..24 dB, Q 0.1..20, 10 bands total.
 
 ## Offline preset commands
 
@@ -72,15 +65,22 @@ refect-cli export "Bass lift" out.json --raw
 refect-cli delete "Bass lift"
 ```
 
-- `create` accepts repeated `--band freq,gain[,q[,kind]]`; missing bands are filled as Off.
-- `import` sniffs AutoEQ ParametricEQ text, EasyEffects JSON or Refect JSON and refuses
-  to overwrite AutoEQ presets; only saved "My presets" with the same name are replaced.
-  Imported preset files are capped at 4 MB and must be UTF-8.
-- Saved presets are stored as `~/.config/refect/presets/<slug>.json`.
+- `create` accepts repeated `--band freq,gain[,q[,kind]]`; missing bands are filled as 0 dB `Peaking` filters.
+- `import` sniffs AutoEQ ParametricEQ text, EasyEffects JSON or Refect JSON and refuses to overwrite AutoEQ presets; only saved "My presets" with the same name are replaced. Imported preset files are capped at 4 MB and must be UTF-8.
+- Saved presets are stored as `<slug>.json` under `$XDG_CONFIG_HOME/refect/presets/` (`~/.config/refect/presets/`) on Linux and macOS, or `%APPDATA%\refect\presets\` on Windows.
+
+## Requests without a subcommand
+
+The local control channel accepts these JSON requests directly, even though `refect-cli` has no dedicated subcommand for them:
+
+- `{"cmd":"settings","set":{...}}` — updates appearance and equalizer display fields. Changes are written only if every field in `set` is valid.
+- `{"cmd":"preset-list","filter":...,"sort":...,"compact":...}` — updates sidebar preset list options. At least one field must be provided.
+- `{"cmd":"autoload","output":"<name>","off":true}` — removes the autoload link for the named output, or for the current output when `output` is omitted.
+- `{"cmd":"autoload","open":true}` — links the currently open preset to the current output.
 
 ## Appearance data
 
-`refect-cli appearance` (and `status.appearance`) returns:
+`refect-cli appearance` prints a text summary; `refect-cli --json appearance` (and `status.appearance`) returns:
 
 ```json
 {
@@ -108,18 +108,14 @@ refect-cli delete "Bass lift"
 }
 ```
 
-Colours are `#rrggbbaa` in CLI JSON; the Omarchy plugin converts them to QML strings.
-`theme` is one of `system`, `dark`, `light`, `omarchy`; `theme_pack` is `vercel`
-on first run, empty for Default, or the id of an extra theme (for example `dracula` or
-`nightowl`).
+Colors are `#aarrggbb` (alpha first) generated by `crates/refect-core/src/appearance.rs`; the Omarchy plugin converts them to QML strings. `theme` is one of `system`, `dark`, `light`, `omarchy`; `theme_pack` is `vercel` on first run, empty for Default, or the id of an extra theme (for example `dracula` or `nightowl`).
 
 ## Environment and files
 
-| Path | Contents |
-| --- | --- |
-| `$XDG_CONFIG_HOME/refect/settings.json` (fallback `~/.config/refect`) | Saved preferences, installed AutoEQ set, autoload map |
-| `$XDG_CONFIG_HOME/refect/presets/` | Saved JSON presets |
-| `$XDG_CACHE_HOME/refect/status.json` | Atomically mirrored status envelope for the panel |
-| `$XDG_RUNTIME_DIR/refect.sock` | IPC socket |
+| Platform | Config and presets | Status cache | Control channel |
+| --- | --- | --- | --- |
+| Linux | `$XDG_CONFIG_HOME/refect` (`~/.config/refect`) | `$XDG_CACHE_HOME/refect/status.json` (`~/.cache/refect/status.json`) | `$XDG_RUNTIME_DIR/refect.sock` (fallback `/tmp/refect-<uid>.sock`) |
+| macOS | `$XDG_CONFIG_HOME/refect` (`~/.config/refect`) | `$XDG_CACHE_HOME/refect/status.json` (`~/.cache/refect/status.json`) | `/tmp/refect-<uid>.sock` |
+| Windows | `%APPDATA%\refect` | `%LOCALAPPDATA%\refect\status.json` | `\\.\pipe\refect-<user SID>` |
 
-`XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_RUNTIME_DIR` are respected.
+Config directories hold `settings.json` and the `presets/` folder. On Linux and macOS, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, and (on Linux) `XDG_RUNTIME_DIR` are respected.

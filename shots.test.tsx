@@ -29,7 +29,7 @@ test("a new preset", async () => {
 test("the library", async () => {
   const app = await open("./test/Demo.tsx", wide);
   await app.press("LIBRARY");
-  await app.waitFor("Community", { timeout: 40_000 });
+  await app.waitFor("Sennheiser HD 650", { timeout: 40_000 });
   await app.screenshot("shots/library.png");
 });
 
@@ -67,3 +67,35 @@ for (const colorScheme of ["light", "dark"] as const) {
     await app.screenshot(`shots/output-${colorScheme}.png`);
   });
 }
+
+for (const [name, entry] of [["eq", DEMOS.dark], ["edited", DEMOS.light], ["themes-matrix", "./test/Matrix.tsx"]]) {
+  test(`the manual's ${name} picture`, async () => {
+    const app = await open(entry, wide);
+    await app.waitFor("Late Night");
+    await app.screenshot(`docs/images/${name}.png`);
+  });
+}
+
+test("the manual's settings picture", async () => {
+  const app = await open(DEMOS.dark, wide);
+  await app.press("SETTINGS");
+  await app.waitFor("label:Zenburn");
+  await app.screenshot("docs/images/appearance.png");
+});
+
+test("the manual's library picture", async () => {
+  const app = await open(DEMOS.dark, wide);
+  await app.press("LIBRARY");
+  await app.waitFor("Sennheiser HD 650");
+  await app.screenshot("docs/images/catalog.png");
+});
+
+test("the manual's narrow pictures", async () => {
+  const app = await open(DEMOS.dark, { width: 780, height: 820 });
+  await app.waitFor("Late Night");
+  await app.screenshot("docs/images/narrow.png");
+  await app.press("label:Show presets sidebar");
+  await app.waitFor("Desk Speakers");
+  await app.wait(400);
+  await app.screenshot("docs/images/narrow-drawer.png");
+});

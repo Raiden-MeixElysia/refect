@@ -21,6 +21,7 @@ Manual install:
 rm -rf ~/.config/omarchy/plugins/othmane.refect
 cp -R plugins/othmane.refect ~/.config/omarchy/plugins/othmane.refect
 omarchy plugin validate ~/.config/omarchy/plugins/othmane.refect
+omarchy-shell shell rescanPlugins
 omarchy plugin enable othmane.refect right
 omarchy-restart-shell
 ```
@@ -46,10 +47,7 @@ omarchy agent look plugin plugins/othmane.refect --out plugin-preview.png
   font, text scale, reduced-motion flag and selected extra theme, so the popup matches
   the app in every color scheme (System, Dark, Light, Omarchy) and extra theme. When the
   app is offline, the popup falls back to a dark Vercel-style palette.
-- **Settings and theme changes**: the widget also watches
-  `~/.config/refect/settings.json` and
-  `~/.local/state/omarchy/current/theme/colors.toml` and refreshes status when they
-  change.
+- **Settings and theme changes**: the widget also watches `$XDG_CONFIG_HOME/refect/settings.json` (default `~/.config/refect/settings.json`) and `~/.local/state/omarchy/current/theme/colors.toml` and refreshes status when they change.
 - **Compact look**: the popup uses a soft theme-accent glow behind its header, thin icon
   buttons, borderless icon pills with soft shadow rather than outlines, and the app's
   rounded corners and font choices. Text is crisp without a shadow. A compact layout keeps
@@ -74,12 +72,8 @@ omarchy agent look plugin plugins/othmane.refect --out plugin-preview.png
 
 ## Requirements and troubleshooting
 
-- The app must be built and `refect-cli` on `PATH` (the installer puts both in
-  `~/.local/bin`).
-- If the popup shows offline, make sure Refect is running
-  (`refect-cli status`) and that `refect-cli --json status` works from a terminal.
-- If the plugin shows stale QML after an update, run `omarchy-restart-shell`.
-- If validation fails, run `omarchy plugin validate` with the plugin directory and fix
-  the reported QML errors before restarting the shell.
-- The app and plugin share one source of truth: `settings.json` + the running app's
-  status. Avoid editing `status.json` by hand; it is an atomic cache.
+- Requires Linux with PipeWire and Omarchy, with `refect` and `refect-cli` on `PATH`. `./install.sh` installs both into `~/.local/bin`. Release archives do not include `refect-cli`; build it with `cargo build --release -p refect-cli`.
+- If the popup shows offline, verify Refect is running and `refect-cli --json status` succeeds from a terminal.
+- After changing plugin QML, run `omarchy-restart-shell` because Omarchy disables QML hot reload.
+- If validation fails, run `omarchy plugin validate ~/.config/omarchy/plugins/othmane.refect` and fix reported errors before restarting the shell.
+- The app and plugin share `settings.json` and the live status mirror (`status.json`). Do not edit `status.json` manually.

@@ -12,13 +12,15 @@ Refect：系统级 10 段参数均衡器。分支 `elynsh-rewrite` 用 NSH 与 E
 - 托盘与更新：`src/tray.ts` 让应用在关窗后留在托盘；`src/updates.ts` 用 NSH 内置的 `nsh/updater`，来源在 `nsh.json`。
 - 发布：推送 `v<版本>` 标签后由 `.github/workflows/release.yml` 打包并写 `latest.json`；`nsh.json` 与 `Cargo.toml` 的版本要一致。
 - Rust 工具链由 `rust-toolchain.toml` 固定为 stable，NSH 要求 rustc 1.97 以上。
-- `app/` 是旧的 Rune 界面，T12 删除。
+- Rust 项目的构建统一用 [huacnlee/cargo](https://huacnlee.github.io/cargo/)：它替换 `~/.cargo/bin/cargo`，忽略 `CARGO_TARGET_DIR`，中间产物在 `~/.cargo/targets`。
+- 图标在 `assets/`；`install.sh` 只用于 Linux，安装 `nsh package` 的产物、`refect-cli` 与 Omarchy 插件。
 
 ## 命令
 
 - `git submodule update --init --depth 1`
 - `nsh check`
 - `nsh run`
+- `nsh test shots.test.tsx --target windows --filter "the manual's"`：重出 `docs/images` 的截图
 - `nsh test App.test.tsx`，真实窗口加 `--target windows`；不带文件名会连 `vendor/ely` 的测试一起跑
 - `cargo test -p refect-core -p refect-dsp -p refect-audio -p refect-cli -p refect-native`
 - `refect-cli` 端到端：先 `cargo build -p refect-cli`，再设 `REFECT_CLI` 为其路径，运行 `cargo test -p refect-native --test cli -- --ignored the_client`；期间不能有 Refect 在运行

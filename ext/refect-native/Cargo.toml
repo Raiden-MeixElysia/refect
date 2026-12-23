@@ -1,0 +1,10 @@
+[package]
+name = "refect-native"
+description = "Refect's presets and equalizer math for its NSH interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nsh-core = "0.10.1"
+refect-dsp = { path = "../../crates/refect-dsp" }

@@ -1,0 +1,91 @@
+# TASKS
+
+目标：分支 `elynsh-rewrite` 用 NSH 0.10.1 与 ELY NSH UI 重写 Refect，一套代码运行于 Windows、macOS、Linux、Omarchy。
+
+状态：`[ ]` 未做，`[x]` 过审，`[!]` 三轮未过或受阻。
+
+## 假设
+
+| # | 事实 | 处理 |
+|---|---|---|
+| A1 | 仓库没有 PRD 与验收文档 | PRD = `docs/ARCHITECTURE.md` + `README.md` 功能列表 + 用户指令；验收表 = 本文件「验收」 |
+| A2 | 当前账号对 `wixisse/refect` 只有 READ 权限，没有协作邀请 | 推送到账号自己的 fork 同名分支，不改 `origin` |
+| A3 | 「ely nsh」= 母目录的 `ELY-NSH-Components` | 按其 README 以 submodule 接入 `vendor/ely`，不改组件库 |
+| A4 | `EqCurve` 固定 4 段，曲线是近似形状 | 主曲线用 NSH canvas 自绘，数据取 `refect-dsp` 的真实响应；其余控件用 `ely/audio` 与 `ely/ui` |
+| A5 | NSH 菜单有 120 ms 开启延时与 300 ms 关闭延时，没有安全三角区 | 在应用内实现带三角区的多级菜单 |
+| A6 | Windows 用户态不能替换同一端点的声音；回采端点照常发声 | 回采端点须无声：虚拟端点，或静音后仍可回采的端点（P1 实测决定）；输出到另一端点并补偿时钟漂移；条件不满足时显示错误；APO 与自带驱动不在本次范围 |
+| A7 | macOS 14.4 起有 Core Audio process tap，可静音原声 | macOS 后端用 process tap；低于该版本显示错误；排除自身进程；需 `NSAudioCaptureUsageDescription` 与用户授权 |
+| A8 | 「浏览器真实渲染」对桌面应用指真实窗口画面 | 用 `nsh test --target windows` 的 `app.screenshot` 与 web target 截图验收 |
+| A9 | 主仓 handoff 写明「不主动跑测试」，用户指令写明「改完必测」 | 以用户指令为准 |
+| A11 | `FaderBank` 量程固定 -60 到 +6 dB 且带主推子，Refect 每段为 -24 到 +24 dB | 不用 `FaderBank` 与 `GraphicEq`；10 段推子用 `Fader`，量程自设 |
+| A14 | `Fader` 只在拖动结束时上报 | 拖动中的实时发声由主曲线节点的手势事件驱动；`Fader` 松手后生效；T5 定型 |
+| A12 | `ely` 限制 L4：动画期间不逐帧写 signal | 曲线与频谱的驱动方式在 P3 测定，T5 定型 |
+| A13 | 组件库的 Mac 与 Omarchy 测试机需在远端写文件，与「只在项目目录下工作」冲突 | 不使用；macOS 与 Linux 由 fork 的 GitHub Actions 构建和测试，需实机授权的项目标 `[!]` |
+| A10 | 用户允许至多 5 个 agent，同时要求逐条过审 | 并行只发生在同一条任务内，各 agent 文件不重叠；条目之间串行 |
+
+## 清单
+
+### 0 先行验证（一次性程序放 `probe/`，用完即删）
+
+- [x] P1 Windows：端点静音后回采是否有数据
+  - 本机 Realtek 与 NVIDIA 两个端点：静音与未静音回采峰值相同；Realtek 回采首声 15 到 17 ms；均报告硬件静音（mask 0x2）
+  - NVIDIA 端点音量 -12.44 dB 时回采同样衰减 12.44 dB：引擎按端点音量补偿
+  - 结论：静音默认端点并回采，处理后送往另一端点；无硬件静音的端点未测，引擎报错
+  - 两端点时钟漂移未测，归入 T3b
+- [ ] P2 macOS：process tap 静音原声并回放；打包后的授权（CI 只能验证编译与 API）
+- [x] P3 NSH：曲线加 24 条频谱的帧耗时；托盘与单实例 API
+  - Windows 1120×740：160 点曲线弹簧形变加 24 条频谱，60 fps，帧均值 0.70 到 0.87 ms，超时帧 0%
+  - 驱动方式：canvas 坐标绑定 `AnimatedNode`，平台逐帧重绘，不逐帧写 signal
+  - 托盘用 `nsh/desktop` 的 `Tray`；单实例用 `nsh.json` 的 `singleInstance`（Windows、Linux）
+  - Omarchy 软件渲染未测
+
+### 1 架构与进程
+
+- [x] T1 工程骨架：submodule、`nsh.json`、中性主题、`ext/refect-native`、`agents.md`；Windows 窗口能启动
+- [ ] T2 核心状态机：从 `app/src/main.rs` 提取预设、草稿、旁路、自动前级、自动加载、设置持久化到无界面 crate，路径跨平台
+
+### 2 音频引擎
+
+- [ ] T3a 引擎公共部分与 Linux PipeWire 后端：设备枚举与切换、每应用音量、电平、频谱；CI 用无头 PipeWire 验证
+- [ ] T3b Windows WASAPI 后端；本机实测
+- [ ] T3c macOS process tap 后端；CI 构建与单元测试
+
+### 3 IPC 与 CLI
+
+- [ ] T4 本地控制通道跨平台：Unix socket 与 Windows named pipe；`refect-cli` 命令与 JSON 格式不变；`status.json` 镜像与 `appearance` JSON 不变；Omarchy 插件继续可用
+
+### 4 界面
+
+- [ ] T5 主界面：响应曲线、实时频谱、10 段推子、频段参数、前级、旁路、输出设备、每应用音量
+- [ ] T6 预设：侧栏、搜索、预设库、OPRA 在线目录、新建、导入导出
+- [ ] T7 设置、外观、46 套主题、Omarchy 跟随、关于
+- [ ] T8 多级菜单：开启延时、关闭延时、安全三角区；次要控件按意图显示
+- [ ] T9 动效：预设切换时曲线形变、悬停预设时预览曲线、旁路压平、频谱随声响应；遵守减少动态效果
+
+### 5 响应式
+
+- [ ] T10 窄窗口布局、抽屉、标题栏溢出菜单
+
+### 6 发布
+
+- [ ] T11 托盘、单实例、更新检查与 Linux 应用内更新；三平台打包与 release workflow
+- [ ] T12 删除 Rune 应用与旧依赖；更新 README、docs、install.sh；用 `app.screenshot` 场景替代 `--snap` 并重出截图
+
+### 7 终验
+
+- [ ] T13 Windows 实机测试与截图检查；macOS、Linux CI 结果汇总
+
+## 验收
+
+| # | 标准 | 证据 |
+|---|---|---|
+| V1 | 四个平台能构建并启动 | 各机 `nsh package` 与测试输出 |
+| V2 | 系统声音经过均衡器，旁路可对比 | 各后端电平测试 |
+| V3 | README 功能列表逐条可用 | UI 与 CLI 测试 |
+| V4 | CLI JSON 与重写前一致 | CLI 测试 |
+| V5 | 界面使用 `ely/audio` 组件 | import 清单 |
+| V6 | 无嵌套卡片、多余分割线、副标题、说明文字、渐变、阴影 | 截图 |
+| V7 | 中性色约 90%，单一强调色 | 截图像素统计 |
+| V8 | 次要控件按意图显示；子菜单有延时与三角区 | 交互测试 |
+| V9 | 对齐、换行、留白、遮挡正确 | 真实画面截图 |
+| V10 | 单文件不超过 1000 行，无 dead code，注释不超过 1 行 | 脚本检查 |

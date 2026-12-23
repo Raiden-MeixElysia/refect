@@ -1,0 +1,15 @@
+{
+  "name": "Refect",
+  "id": "io.github.wixisse.refect",
+  "version": "0.2.0",
+  "build": 1,
+  "singleInstance": true,
+  "icon": {
+    "macos": "app/assets/icons/refect/refect-512.png",
+    "windows": "app/assets/icons/refect/refect-256.png",
+    "linux": "app/assets/icons/refect/refect-512.png"
+  },
+  "window": { "title": "Refect", "defaultSize": { "width": 1120, "height": 740 }, "minSize": { "width": 480, "height": 560 } },
+  "rust": ["ext/refect-native", "vendor/ely/crates/ely-ui", "vendor/ely/crates/ely-audio"],
+  "theme": "themes/refect.json"
+}

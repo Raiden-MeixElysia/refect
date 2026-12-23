@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["app", "crates/refect-dsp", "crates/refect-audio", "crates/refect-cli"]
+members = ["app", "crates/refect-dsp", "crates/refect-audio", "crates/refect-cli", "ext/refect-native"]
+exclude = ["vendor"]
 
 [workspace.package]
 edition = "2024"

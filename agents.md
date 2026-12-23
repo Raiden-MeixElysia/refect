@@ -1,0 +1,35 @@
+# agents.md
+
+Refect：系统级 10 段参数均衡器。分支 `elynsh-rewrite` 用 NSH 与 ELY NSH UI 重写，目标平台 Windows、macOS、Linux、Omarchy。进度见 `docs/TASKS.md`。
+
+## 技术栈
+
+- 界面：NSH 0.10.1，TSX。入口 `App.tsx`，模块在 `src/`，配置在 `nsh.json`。
+- 组件：ELY NSH UI，submodule `vendor/ely`，只读，不改。音频控件优先取 `ely/audio`，其次 `ely/ui`。
+- 主题：`themes/refect.json`。黑、白、灰加一种强调色。
+- 原生代码：Rust。`ext/refect-native` 以 `refect-native` 模块导出给 TSX。
+- 共享 crate：`crates/refect-dsp`（滤波与预设格式）、`crates/refect-audio`（音频引擎）、`crates/refect-cli`（命令行）。
+- Rust 工具链由 `rust-toolchain.toml` 固定为 stable，NSH 要求 rustc 1.97 以上。
+- `app/` 是旧的 Rune 界面，T12 删除。
+
+## 命令
+
+- `git submodule update --init --depth 1`
+- `nsh check`
+- `nsh run`
+- `nsh test`，真实窗口用 `nsh test --target windows`
+- `cargo test -p refect-dsp`
+
+## 界面规则
+
+- 不嵌套卡片，不加多余分割线，不写副标题与说明文字。
+- 中性色约占 90%，强调色只标核心操作与关键数据。不用渐变、霓虹色、复杂阴影。
+- 次要控件在悬停、聚焦或操作时显示。
+- 动画绑定 `AnimatedNode`，不逐帧写 signal；遵守减少动态效果。
+- 用户可见文案由 writer 提供，原样写入。
+
+## 代码规则
+
+- 单文件不超过 1000 行，注释不超过 1 行，无 dead code。
+- 错误必须暴露，不写吞错的兜底。
+- 只改项目目录内的文件。

@@ -16,6 +16,8 @@ use rune::{
     Phase, ScrollSpec, Shadow, Shape, TextStyle, Transition, Tx,
 };
 use std::cell::{Cell, RefCell};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::time::Duration;
 
 thread_local! {
@@ -97,6 +99,91 @@ pub(crate) fn title_fits_measured() -> bool {
 
 fn is_mini_window() -> bool {
     MINI_WINDOW.with(|c| c.get())
+}
+
+/// Blink cadence for the focused field's caret. The visible phase starts a little longer so
+/// the caret reads immediately after focus or typing.
+const CARET_ON: f64 = 0.55;
+const CARET_PERIOD: f64 = 1.0;
+
+/// A leading thin space keeps the focused caret off the placeholder's first glyph while
+/// preserving the hint for empty fields.
+fn placeholder(label: &str) -> String {
+    format!("\u{2009}{label}")
+}
+
+fn focused_text_signature(s: &Refect) -> Option<u64> {
+    let (which, edit) = if s.query.focused {
+        (1u8, &s.query)
+    } else if s.catalog_query.focused {
+        (2u8, &s.catalog_query)
+    } else if s.theme_query.focused {
+        (3u8, &s.theme_query)
+    } else if s.new_name.focused {
+        (4u8, &s.new_name)
+    } else {
+        return None;
+    };
+    let mut h = DefaultHasher::new();
+    which.hash(&mut h);
+    edit.text.hash(&mut h);
+    edit.anchor.hash(&mut h);
+    edit.focus.hash(&mut h);
+    edit.preedit.hash(&mut h);
+    Some(h.finish())
+}
+
+/// Restart the caret's visible phase as soon as the view sees a focus, text or selection
+/// change, before the next poll runs.
+pub(crate) fn note_caret_input(s: &Refect) {
+    let signature = focused_text_signature(s).unwrap_or(0);
+    let mut caret = s.caret.get();
+    if caret.signature != signature {
+        caret.signature = signature;
+        caret.visible = true;
+        caret.epoch = None;
+        s.caret.set(caret);
+    }
+}
+
+/// Blink the focused text field's caret using the runtime clock. Resets to visible whenever
+/// focus, text or selection changes, and holds still when reduced motion is requested.
+pub(crate) fn step_caret_blink(s: &Refect, t: f64, tx: &mut Tx) -> bool {
+    let signature = focused_text_signature(s).unwrap_or(0);
+    let mut caret = s.caret.get();
+    let reduced = REDUCED_MOTION.with(|c| c.get());
+    if signature == 0 || reduced {
+        let changed = !caret.visible || caret.signature != signature || caret.epoch.is_some();
+        caret.signature = signature;
+        caret.visible = true;
+        caret.epoch = None;
+        s.caret.set(caret);
+        return changed;
+    }
+    if caret.signature != signature || caret.epoch.is_none() {
+        caret.signature = signature;
+        caret.visible = true;
+        caret.epoch = Some(t);
+        s.caret.set(caret);
+        tx.wake_after(Duration::from_secs_f64(CARET_ON));
+        return true;
+    }
+    let epoch = caret.epoch.unwrap_or(t);
+    let phase = (t - epoch).max(0.0).rem_euclid(CARET_PERIOD);
+    let visible = phase < CARET_ON;
+    let changed = visible != caret.visible;
+    caret.visible = visible;
+    s.caret.set(caret);
+    let next = if visible { CARET_ON - phase } else { CARET_PERIOD - phase };
+    tx.wake_after(Duration::from_secs_f64(next.max(0.01)));
+    changed
+}
+
+/// Caret colour for an app text field: the theme's text colour while the blink phase is on,
+/// transparent while off. Position and horizontal scrolling stay exact because Rune's text
+/// input paints the caret.
+fn caret_color(s: &Refect, p: &Paint) -> Color {
+    if s.caret.get().visible { p.c.text } else { Color::TRANSPARENT }
 }
 
 /// Advance the smoothed window width toward the last measured viewport width. Called from
@@ -266,8 +353,9 @@ fn set_look(font: UiFont, size: TextSize, corner: CornerStyle) {
 /// their mono family.
 fn ts(size: f32, weight: f32) -> TextStyle {
     let (font, text_size, _) = LOOK.with(|c| c.get());
-    let zoom = USER_SCALE.with(|c| c.get());
-    let style = TextStyle::new(((size * text_size.factor() * zoom) * 100.0).round() / 100.0, weight);
+    // User zoom is applied at the root as a true scale, so text stays in layout units here
+    // and the whole interface (including chrome and text) zooms together.
+    let style = TextStyle::new(((size * text_size.factor()) * 100.0).round() / 100.0, weight);
     if style.family == Family::Sans {
         style.family(font.family())
     } else {
@@ -625,7 +713,7 @@ pub fn appearance_data(s: &Refect) -> serde_json::Value {
         "text_size": s.text_size.key(),
         "text_scale": s.text_size.factor(),
         "user_scale": s.user_scale,
-        "ui_scale": UI_SCALE.with(|c| c.get()),
+        "ui_scale": UI_SCALE.with(|c| c.get()) * USER_SCALE.with(|c| c.get()),
         "reduced_motion": REDUCED_MOTION.with(|c| c.get()),
         "colors": {
             "bg": qml_color(c.bg),
@@ -640,6 +728,9 @@ pub fn appearance_data(s: &Refect) -> serde_json::Value {
             "faint": qml_color(c.faint),
             "accent": qml_color(c.accent),
             "accent_text": qml_color(c.accent_text),
+            "accent_soft": qml_color(c.accent.alpha(0.15)),
+            "accent_wash": qml_color(c.accent.alpha(0.075)),
+            "accent_line": qml_color(c.accent.alpha(0.42)),
             "switch_on": qml_color(c.switch_on),
             "on_knob": qml_color(c.on_knob),
             "hover": qml_color(c.hover),
@@ -661,6 +752,7 @@ pub fn appearance_data(s: &Refect) -> serde_json::Value {
 
 pub fn view(s: &Refect, cx: &mut Cx<Refect>) -> El {
     set_look(s.font, s.text_size, s.corner);
+    note_caret_input(s);
     SYSTEM_DARK.with(|c| c.set(cx.system_dark()));
     let reduced = cx.system_reduced_motion();
     REDUCED_MOTION.with(|c| c.set(reduced));
@@ -696,16 +788,18 @@ pub fn view(s: &Refect, cx: &mut Cx<Refect>) -> El {
     let zoom = s.user_scale.clamp(0.75, 1.50);
     USER_SCALE.with(|c| c.set(zoom));
     let mini_scale = if is_mini_window() { 0.91 } else { 1.0 };
-    UI_SCALE.with(|c| c.set(window_scale(smoothed) * zoom * mini_scale));
+    UI_SCALE.with(|c| c.set(window_scale(smoothed) * mini_scale));
     let p = paint(s, cx);
+    let [raw_w, raw_h] = cx.layout_size("window").filter(|sz| sz[0] > 1.0).unwrap_or([1120.0, 740.0]);
     // The dock and preset sidebar sit on the plain page colour.
     let mut window = row()
-        .key("window")
-        .w_full()
-        .h_full()
+        .key("app")
+        .w(raw_w / zoom)
+        .h(raw_h / zoom)
         .fill(page_bg(p.dark, &p.c))
         .motion(rune::Spring::NONE)
-        .on_layout_tx(note_window_layout)
+        .scale(zoom)
+        .origin(0.0, 0.0)
         .child(dock(s, p))
         .child(hair("dock-hair", p));
     if s.view == Workspace::Settings {
@@ -716,7 +810,7 @@ pub fn view(s: &Refect, cx: &mut Cx<Refect>) -> El {
         if s.show_theme_menu && s.theme_mode != ThemeMode::Omarchy {
             window = window.child(theme_menu(s, p));
         }
-        return window;
+        return viewport_window(window);
     }
     // The sidebar stays mounted and its shell width eases between the full width and zero,
     // so opening/closing slides the pane and resizes the workspace together.
@@ -735,7 +829,17 @@ pub fn view(s: &Refect, cx: &mut Cx<Refect>) -> El {
             .child(hair("side-hair", p));
     }
     window = window.child(main_pane(s, cx, p));
-    window
+    viewport_window(window)
+}
+
+/// Unscaled viewport root that measures the real window and hosts the zoomed interface.
+fn viewport_window(app: El) -> El {
+    el().key("window")
+        .w_full()
+        .h_full()
+        .motion(rune::Spring::NONE)
+        .on_layout_tx(note_window_layout)
+        .child(app)
 }
 
 fn hair(key: &str, p: Paint) -> El {
@@ -969,6 +1073,8 @@ fn sidebar(s: &Refect, p: Paint) -> El {
 
     let search = el()
         .key("search-box")
+        .role("textbox")
+        .label("Search presets")
         .mx(12.0)
         .mt(14.0)
         .h(32.0)
@@ -977,9 +1083,14 @@ fn sidebar(s: &Refect, p: Paint) -> El {
         .gap(7.0)
         .radius(rr(10.0))
         .fill(t.panel)
-        .border(p.hair, t.border)
+        .border(p.hair, if s.query.focused { p.accent_line } else { t.border })
         .center_y()
-        .child(ico(&ic::MAGNIFYING_GLASS, 14.0).key("search-icon").color(t.faint).a11y_hidden())
+        .child(
+            ico(&ic::MAGNIFYING_GLASS, 14.0)
+                .key("preset-search-icon")
+                .color(if s.query.focused { t.accent } else { t.faint })
+                .a11y_hidden(),
+        )
         .child(
             text_input(&s.query, ts(12.5, 400.0))
                 .key("preset-search")
@@ -987,7 +1098,8 @@ fn sidebar(s: &Refect, p: Paint) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .color(t.text)
-                .placeholder("Search presets…", t.faint)
+                .placeholder(placeholder("Search presets…"), t.muted)
+                .caret(caret_color(s, &p), t.accent.alpha(0.28))
                 .on_edit(|s: &mut Refect| &mut s.query),
         );
 
@@ -1078,7 +1190,7 @@ fn sidebar(s: &Refect, p: Paint) -> El {
     // Keep the preset list on the same plain surface as the main window.
     let mut side = col()
         .key("sidebar")
-        .w(sc(SIDEBAR_W))
+        .w_full()
         .h_full()
         .motion(motion::INSTANT)
         .transition(Transition::none())
@@ -1671,6 +1783,8 @@ fn create_bar(s: &Refect, p: Paint) -> El {
                 .items_center()
                 .child(
                     el().key("new-name-box")
+                        .role("textbox")
+                        .label("Preset name")
                         .w(208.0)
                         .min_w(140.0)
                         .shrink()
@@ -1678,7 +1792,7 @@ fn create_bar(s: &Refect, p: Paint) -> El {
                         .px(10.0)
                         .radius(rr(10.0))
                         .fill(t.bg)
-                        .border(p.hair, t.border)
+                        .border(p.hair, if s.new_name.focused { p.accent_line } else { t.border })
                         .center_y()
                         .child(
                             text_input(&s.new_name, ts(13.0, 450.0))
@@ -1687,7 +1801,8 @@ fn create_bar(s: &Refect, p: Paint) -> El {
                                 .grow(1.0)
                                 .min_w(0.0)
                                 .color(t.text)
-                                .placeholder("Preset name…", t.faint)
+                                .placeholder(placeholder("Preset name…"), t.muted)
+                                .caret(caret_color(s, &p), t.accent.alpha(0.28))
                                 .on_edit(|s: &mut Refect| &mut s.new_name),
                         ),
                 )
@@ -2442,6 +2557,8 @@ fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
     }
     let search = row()
         .key("catalog-search-box")
+        .role("textbox")
+        .label("Search community presets")
         .w_full()
         .max_w(440.0)
         .h(32.0)
@@ -2450,9 +2567,14 @@ fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
         .gap(7.0)
         .radius(rr(10.0))
         .fill(t.panel)
-        .border(p.hair, t.border)
+        .border(p.hair, if s.catalog_query.focused { p.accent_line } else { t.border })
         .center_y()
-        .child(ico(&ic::MAGNIFYING_GLASS, 14.0).key("search-icon").color(t.faint).a11y_hidden())
+        .child(
+            ico(&ic::MAGNIFYING_GLASS, 14.0)
+                .key("catalog-search-icon")
+                .color(if s.catalog_query.focused { t.accent } else { t.faint })
+                .a11y_hidden(),
+        )
         .child(
             text_input(&s.catalog_query, ts(12.5, 400.0))
                 .key("catalog-search")
@@ -2460,7 +2582,8 @@ fn catalog_view(s: &Refect, _cx: &mut Cx<Refect>, p: Paint) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .color(t.text)
-                .placeholder("Search 12,000+ community presets…", t.faint)
+                .placeholder(placeholder("Search 12,000+ community presets…"), t.muted)
+                .caret(caret_color(s, &p), t.accent.alpha(0.28))
                 .on_edit(|s: &mut Refect| &mut s.catalog_query),
         );
     col()
@@ -4819,15 +4942,22 @@ fn theme_menu(s: &Refect, p: Paint) -> El {
     }
     let search = row()
         .key("theme-search-box")
+        .role("textbox")
+        .label("Search themes")
         .w_full()
         .h(32.0)
         .px(9.0)
         .gap(7.0)
         .radius(rr(8.0))
         .fill(t.track)
-        .border(p.hair, t.border_soft)
+        .border(p.hair, if s.theme_query.focused { p.accent_line } else { t.border_soft })
         .center_y()
-        .child(ico(&ic::MAGNIFYING_GLASS, 14.0).key("icon").color(t.faint).a11y_hidden())
+        .child(
+            ico(&ic::MAGNIFYING_GLASS, 14.0)
+                .key("theme-search-icon")
+                .color(if s.theme_query.focused { t.accent } else { t.faint })
+                .a11y_hidden(),
+        )
         .child(
             text_input(&s.theme_query, ts(12.5, 400.0))
                 .key("theme-search")
@@ -4835,7 +4965,8 @@ fn theme_menu(s: &Refect, p: Paint) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .color(t.text)
-                .placeholder("Search themes", t.faint)
+                .placeholder(placeholder("Search themes"), t.muted)
+                .caret(caret_color(s, &p), t.accent.alpha(0.28))
                 .on_edit(|s: &mut Refect| &mut s.theme_query),
         );
     let menu_fill = t.rail.mix(t.panel, 0.72);

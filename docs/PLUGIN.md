@@ -42,18 +42,21 @@ omarchy agent look plugin plugins/othmane.refect --out plugin-preview.png
   immediately instead of waiting for the 4-second fallback timer. The widget also watches
   `settings.json` and the Omarchy theme file so appearance changes sync without a full
   resync.
-- **Appearance**: `status.appearance` carries the resolved palette, corner factor,
-  font, text scale, reduced-motion flag and selected extra theme, so the popup matches
-  the app in every color scheme (System, Dark, Light, Omarchy) and extra theme. When the
-  app is offline, the popup falls back to a dark Vercel-style palette.
+- **Appearance**: `status.appearance` carries the resolved palette, derived accent
+  tints, corner factor, font, text scale, reduced-motion flag and selected extra theme,
+  so the popup matches the app in every color scheme (System, Dark, Light, Omarchy) and
+  extra theme. The bar mark uses the app accent (and error color while bypassed), the
+  panel border uses the app border, and selects/buttons use the app's soft accent
+  surfaces instead of the shell's own popup palette. When the app is offline, the popup
+  falls back to a dark Vercel-style palette.
 - **Settings and theme changes**: the widget also watches
   `~/.config/refect/settings.json` and
   `~/.local/state/omarchy/current/theme/colors.toml` and refreshes status when they
   change.
-- **Compact look**: the popup uses a soft theme-accent glow behind its header, thin icon
-  buttons, borderless icon pills with soft shadow rather than outlines, and the app's
-  rounded corners and font choices. Text is crisp without a shadow. A compact layout keeps
-  the popup short; lists scroll when needed.
+- **Compact look**: the popup uses flat theme surfaces with no gradients, glow or drop
+  shadows, thin icon buttons, borderless icon pills rather than outlined cards, and the
+  app's rounded corners and font choices. Text is crisp without a shadow. A compact layout
+  keeps the popup short; lists scroll when needed.
 - **Motion**: panel reveal, preset and output selection, and expanding controls use short
   fades and eased state changes. They stop when reduced motion is enabled.
 

@@ -13,7 +13,7 @@ Refect is a desktop equalizer for shaping system audio with a 10-band parametric
 - Sidebar can be hidden and kept hidden; narrow or tiled windows collapse it into a floating drawer and move title actions into an overflow menu
 - Appearance: color scheme (System, Dark, Light, Omarchy), 46 extra named themes with a searchable dropdown picker and color preview strips, accent, interface font, text size, corner radius, animated sidebar, graph toggles, and reduced motion; Vercel is the first-run theme
 - Live Omarchy theme following; the app and plugin share the same resolved palette, corners, font and text scale
-- Soft theme-accent glow behind the main workspace and plugin header, with a plain sidebar and crisp text
+- Soft theme-accent glow behind the main workspace, with a plain sidebar, flat plugin surfaces and crisp text
 - Preset library view to install/remove bundled AutoEQ presets from the app and plugin
 - Omarchy bar plugin with quick preset switching, bypass, auto preamp, output selection, auto output, and autoload controls
 - `refect-cli` for scripting and IPC control of the running app, plus offline preset editing

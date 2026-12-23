@@ -130,8 +130,8 @@ See [CLI.md](CLI.md) for the full command list.
   text scale, reduced-motion flag and theme pack id/name. The plugin receives the same
   appearance through status, so both windows always match.
 - **Painting**: the main workspace has a broad, low-opacity radial glow in the active
-  theme's accent color. Settings and the sidebar use plain theme surfaces, and text is
-  drawn crisp with no drop shadow.
+  theme's accent color. Settings, the sidebar and the plugin popup use flat theme
+  surfaces, and text is drawn crisp with no drop shadow.
 
 Implementation details and the theme list are in [THEMES.md](THEMES.md).
 

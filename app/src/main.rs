@@ -110,6 +110,22 @@ impl Default for ResizeAnim {
     }
 }
 
+/// Blink state for the focused text field's caret. `epoch` is the poll clock time the
+/// current on-phase started; `signature` identifies the focused field's text, selection
+/// and preedit so edits and focus changes restart the visible phase.
+#[derive(Clone, Copy, Debug)]
+pub struct CaretBlink {
+    pub visible: bool,
+    pub signature: u64,
+    pub epoch: Option<f64>,
+}
+
+impl Default for CaretBlink {
+    fn default() -> Self {
+        Self { visible: true, signature: 0, epoch: None }
+    }
+}
+
 /// Spring state for the preset sidebar's open/close width. The real target is the full
 /// sidebar width or zero; `shown` glides between them so the pane and the main workspace
 /// resize together instead of snapping.
@@ -143,6 +159,9 @@ pub struct Refect {
     /// Last non-Off kind of each band, so switching a band off and on restores its filter type.
     pub last_kind: [BandKind; BANDS],
     pub bypass: bool,
+    /// Shared blink phase for the focused text field's caret (updates through a `Cell` so the
+    /// view can restart the visible phase the moment focus or text changes).
+    pub caret: Cell<CaretBlink>,
     pub query: TextEdit,
     /// Scratch for the active gain drag: value before the press, and pointer offset from its knob.
     pub drag_gain_origin: f32,
@@ -419,6 +438,7 @@ impl Refect {
             selected: default_selected(&preset),
             last_kind: default_last_kind(&preset),
             bypass: false,
+            caret: Cell::new(CaretBlink::default()),
             query: TextEdit::new(""),
             drag_gain_origin: 0.0,
             drag_grab: 0.0,
@@ -1788,7 +1808,10 @@ fn publish_status(s: &mut Refect) {
 /// Blocking PulseAudio/PipeWire work runs on the background sync worker; `poll` only drains
 /// its latest snapshot so a stalled `pactl` can never hold up a frame.
 fn poll(s: &mut Refect, t: f64, tx: &mut Tx) -> bool {
-    let mut changed = view::step_resize(s, t, tx) | view::step_sidebar(s, t, tx) | ctl::serve(s, tx);
+    let mut changed = view::step_resize(s, t, tx)
+        | view::step_sidebar(s, t, tx)
+        | view::step_caret_blink(s, t, tx)
+        | ctl::serve(s, tx);
     changed |= poll_updates(s, tx);
     if s.persist && s.view == Workspace::Catalog && !s.online_catalog_loaded {
         s.start_online_catalog();
@@ -2429,6 +2452,98 @@ mod tests {
         rt.update(|s, _| s.query = TextEdit::new("zzzz-no-such-preset"));
         rt.frame(0.0);
         assert!(rt.find("no-matches").is_some());
+    }
+
+    #[test]
+    fn search_box_chrome_focuses_each_field_and_the_caret_blinks() {
+        let mut rt = app();
+        // The magnifying glass lives in the textbox container, so pressing it focuses the
+        // field just like pressing the text area.
+        let (x, y) = rt.find("preset-search-icon").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert!(rt.state.query.focused, "preset search focuses from its icon");
+        rt.paste("hd");
+        rt.frame(0.0);
+        assert_eq!(rt.state.query.text, "hd");
+
+        // Caret phase: visible after focus/edit, off at the midpoint, then back on.
+        let visible = |rt: &Runtime<Refect>| rt.state.caret.get().visible;
+        rt.update(|s, tx| {
+            view::step_caret_blink(s, 0.0, tx);
+        });
+        assert!(visible(&rt));
+        rt.frame(0.0);
+        rt.update(|s, tx| {
+            view::step_caret_blink(s, 0.30, tx);
+        });
+        assert!(visible(&rt), "caret stays visible through the long on phase");
+        rt.update(|s, tx| {
+            view::step_caret_blink(s, 0.60, tx);
+        });
+        assert!(!visible(&rt), "caret turns off in the hidden phase");
+        rt.frame(0.0);
+        assert!(!visible(&rt), "a normal frame keeps the hidden phase");
+        rt.update(|s, tx| {
+            view::step_caret_blink(s, 1.05, tx);
+        });
+        assert!(visible(&rt), "caret comes back on the next cycle");
+        // Editing restarts the visible phase immediately in the view.
+        rt.update(|s, tx| {
+            view::step_caret_blink(s, 1.60, tx);
+        });
+        assert!(!visible(&rt));
+        rt.paste(" 6");
+        rt.frame(0.0);
+        assert!(visible(&rt), "typing restarts the visible phase");
+        // Reduced motion keeps the caret solid.
+        rt.set_system_reduced_motion(true);
+        rt.frame(0.0);
+        rt.update(|s, tx| {
+            view::step_caret_blink(s, 5.0, tx);
+        });
+        assert!(visible(&rt));
+
+        // Catalog search: pressing the icon focuses the field, and typing filters it.
+        rt.set_system_reduced_motion(false);
+        click(&mut rt, "dock-catalog");
+        for _ in 0..12 {
+            rt.frame(1.0 / 60.0);
+        }
+        let (x, y) = rt.find("catalog-search-icon").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert!(rt.state.catalog_query.focused, "catalog search focuses from its icon");
+        rt.paste("hd 600");
+        rt.frame(0.0);
+        assert_eq!(rt.state.catalog_query.text, "hd 600");
+
+        // Theme search: pressing the icon inside the dropdown focuses it too.
+        click(&mut rt, "dock-settings");
+        for _ in 0..12 {
+            rt.frame(1.0 / 60.0);
+        }
+        click(&mut rt, "settings-tab-appearance");
+        for _ in 0..12 {
+            rt.frame(1.0 / 60.0);
+        }
+        click(&mut rt, "setting-theme-picker");
+        for _ in 0..12 {
+            rt.frame(1.0 / 60.0);
+        }
+        let (x, y) = rt.find("theme-search-icon").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert!(rt.state.theme_query.focused, "theme search focuses from its icon");
+        rt.paste("drac");
+        rt.frame(0.0);
+        assert_eq!(rt.state.theme_query.text, "drac");
     }
 
     #[test]
@@ -3483,6 +3598,30 @@ mod tests {
         nr.update(|s, tx| s.toggle_sidebar(tx));
         pump(&mut nr, &mut nnow, 1.0 / 60.0);
         assert!((nr.state.sidebar.get().shown - 232.0).abs() < 0.01, "reduced motion snaps open");
+    }
+
+    #[test]
+    fn largest_zoom_scales_sidebar_chrome_and_footer_without_clipping() {
+        let mut rt = app();
+        rt.update(|s, _| s.user_scale = 1.50);
+        rt.frame(0.0);
+        rt.frame(0.0);
+        let shell = rt.presented("sidebar-shell").expect("open sidebar shell").0;
+        let side = rt.presented("sidebar").expect("open sidebar").0;
+        assert!((shell[2] - 348.0).abs() < 1.0, "sidebar shell zooms with the interface: {shell:?}");
+        assert!((shell[2] - side[2]).abs() < 0.5, "sidebar fills its zoomed shell: {shell:?} vs {side:?}");
+        let search = rt.presented("search-box").expect("search box").0;
+        let row = rt.presented(&format!("preset-{}", idx(&rt, "Sennheiser HD 600"))).expect("preset row").0;
+        let foot = rt.presented("sidebar-foot").expect("sidebar footer").0;
+        assert!(search[3] > 42.0, "search field scales with its text: {search:?}");
+        assert!(row[3] > 46.0, "preset rows scale with their text: {row:?}");
+        assert!(
+            foot[0] >= shell[0] && foot[0] + foot[2] <= shell[0] + shell[2] + 0.5,
+            "footer stays inside the sidebar: {foot:?} in {shell:?}"
+        );
+        let title = rt.presented("status-title").expect("status title").0;
+        let rescan = rt.presented("rescan").expect("rescan button").0;
+        assert!(title[0] + title[2] <= rescan[0] + 0.5, "footer title and Rescan do not overlap");
     }
 
     #[test]

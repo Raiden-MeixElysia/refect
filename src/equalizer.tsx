@@ -74,7 +74,7 @@ function Header(props: { status: Status; narrow: boolean; onSidebar: (() => void
           </View>
         )}
         {creating() ? (
-          <Naming status={props.status} />
+          <Naming />
         ) : (
           <View class={props.narrow ? "flex-1 flex-row gap-3" : "flex-1 gap-3"}>
             <Text class={`text-4xl leading-[48px] font-bold text-foreground truncate ${props.narrow ? "flex-1" : ""}`}>{props.status.preset.name}</Text>

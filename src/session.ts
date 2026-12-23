@@ -384,16 +384,16 @@ export function setApp(id: number, change: AppChange) {
   send(appKey(id), plan, change);
 }
 
-/** Asks once and shows a refusal under `key`; gives whether it was carried out. */
-async function attempt(key: string, ask: () => Promise<string>) {
+/** Asks once and shows a refusal under `key`; gives the status it left, or null. */
+async function attempt(key: string, ask: () => Promise<string>): Promise<Status | null> {
   try {
     const answer = JSON.parse(await ask());
     if (!answer.ok) throw new Error(answer.error);
     accept(key);
-    return true;
+    return answer.data;
   } catch (error) {
     refuse(key, message(error));
-    return false;
+    return null;
   } finally {
     refresh();
   }

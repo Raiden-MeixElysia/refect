@@ -275,12 +275,13 @@ export function PresetActions(props: { status: Status; narrow: boolean }) {
 }
 
 /** Names a new preset, chooses what it starts from, and saves it. */
-export function Naming(props: { status: Status }) {
+export function Naming() {
   const save = () => actOnOpen("save", untracked(naming));
   const importFile = async () => {
     const key = `import-${opened()}`;
     const picked = await pickText(key).catch((error) => unopened(key, error));
-    if (picked && (await command(key, { cmd: "import", ...picked }))) naming.set(untracked(() => props.status.preset.name));
+    const imported = picked && (await command(key, { cmd: "import", ...picked }));
+    if (imported) naming.set(imported.preset.name);
   };
   return (
     <View class="flex-1 gap-2">

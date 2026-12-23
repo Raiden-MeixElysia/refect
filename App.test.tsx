@@ -179,7 +179,7 @@ const PROFILES = ["Acme One · AutoEQ", "Bravo Two · oratory1990"].map((name, i
 
 /** Answers preset commands after a while and records them; the catalog holds two profiles. */
 function presets(sent: Command[], load: () => string = () => "") {
-  const answer = JSON.stringify({ ok: true, data: { apps: [], outputs: [] } });
+  const answer = JSON.stringify({ ok: true, data: { apps: [], outputs: [], preset: { name: "Warm Room" } } });
   return {
     "refect-native": {
       "Session.ask": async (line: string) => {
@@ -282,6 +282,20 @@ test("a new preset is imported from a file, named and saved", async () => {
   await new Promise((done) => setTimeout(done, 200));
   expect(sent.map((command) => command.cmd)).toEqual(["import", "save"]);
   expect(sent[0].text).toBe("{}");
+});
+
+test("an imported preset brings its own name even when the status cannot be read", async () => {
+  const sent: Command[] = [];
+  const modules = presets(sent);
+  const app = await open("./test/New.tsx", { ...wide, modules: { "refect-native": { ...modules["refect-native"], "Session.version": 7, "Session.status": "broken", "Session.rate": 48000 } } });
+  await app.waitFor("IMPORT FILE");
+  app.onPick(() => [{ name: "warm.json", data: new TextEncoder().encode("{}") }]);
+  await app.press("IMPORT FILE");
+  await app.waitUntil(() => sent.length === 1);
+  await app.wait(300);
+  await app.press("SAVE");
+  await app.waitUntil(() => sent.length === 2);
+  expect(sent[1]).toEqual({ cmd: "save", name: "Warm Room", opened: 3 });
 });
 
 test("the sidebar finds a group by its name and reverts a preset that is not open", async () => {

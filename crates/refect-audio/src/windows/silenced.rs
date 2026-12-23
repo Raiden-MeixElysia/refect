@@ -46,6 +46,11 @@ pub(super) fn remove(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether Refect left `id` muted, so that its mute is not the user's.
+pub(super) fn lists(id: &str) -> Result<bool, String> {
+    Ok(read()?.iter().any(|known| known == id))
+}
+
 /// Unmutes an output; false when it is not connected.
 fn unmute(id: &str) -> Result<bool, String> {
     let still_muted = || -> WinResult<Option<bool>> {
@@ -68,13 +73,17 @@ fn unmute(id: &str) -> Result<bool, String> {
     }
 }
 
-/// Unmutes `id` if Refect left it muted, before Refect plays into it.
+/// Unmutes `id`, which Refect plays into, if Refect left it muted.
 pub(super) fn release(id: &str) -> Result<(), String> {
-    if read()?.iter().any(|known| known == id) && unmute(id)? {
-        eprintln!("refect: unmuted {id}, which Refect had left muted");
-        remove(id)?;
+    if !lists(id)? {
+        return Ok(());
     }
-    Ok(())
+    let listed = |e: String| format!("{} lists {id}: {e}", file().map_or_else(|e| e, |file| file.display().to_string()));
+    if !unmute(id).map_err(listed)? {
+        return Err(listed("it is not connected".into()));
+    }
+    eprintln!("refect: unmuted {id}, which Refect had left muted");
+    remove(id)
 }
 
 /// Unmutes everything Refect left muted while it captures nothing; an output that is not connected stays listed.

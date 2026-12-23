@@ -5,7 +5,7 @@ mod stream;
 pub mod system;
 
 use crate::devices::{NO_OUTPUT, next_output, settle};
-use crate::engine::{Processor, Shared, failed};
+use crate::engine::{Processor, Running, Shared, failed};
 use refect_dsp::SAMPLE_RATE;
 use std::sync::atomic::Ordering::Release;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -40,6 +40,7 @@ impl Handle {
         let (engine, current) = (shared.clone(), device.clone());
         let (switch, switches) = channel();
         let spawned = thread::Builder::new().name("refect-audio".into()).spawn(move || {
+            let _running = Running(engine.clone());
             if let Err(error) = run(&engine, &current, switches) {
                 engine.fail(error);
             }
@@ -124,7 +125,7 @@ fn connect(device: &Mutex<String>) -> Result<Route, String> {
     }
     let current = device.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let output = next_output(&snapshot, &current, false).ok_or("Connect a second audio output device to use Refect.")?;
-    let playback = Playback::open(output).map_err(|e| failed("playback", e))?;
+    let playback = open_playback(output)?;
     let source = Source::open(&snapshot.default_sink)?;
     eprintln!("refect: capturing {}, playing into {output}", snapshot.default_sink);
     *device.lock().unwrap_or_else(|e| e.into_inner()) = output.to_string();
@@ -136,8 +137,15 @@ fn open_chosen(output: &str, source: &Source) -> Result<Playback, String> {
         let output = system::label(output).map_err(|e| failed("playback", e))?;
         return Err(format!("Cannot use system default {output} as the Refect output."));
     }
+    open_playback(output)
+}
+
+/// Plays into an output, which Refect may have left muted.
+fn open_playback(output: &str) -> Result<Playback, String> {
+    // An open output is connected, so its mute can be seen and undone.
+    let playback = Playback::open(output).map_err(|e| failed("playback", e))?;
     silenced::release(output).map_err(|e| failed("playback", e))?;
-    Playback::open(output).map_err(|e| failed("playback", e))
+    Ok(playback)
 }
 
 fn run(shared: &Arc<Shared>, device: &Mutex<String>, switches: Receiver<Switch>) -> Result<(), String> {
@@ -173,7 +181,7 @@ fn run(shared: &Arc<Shared>, device: &Mutex<String>, switches: Receiver<Switch>)
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => return Ok(()),
         }
-        let played = route.source.capture(shared).and_then(|lost| route.playback.play(&mut processor, shared, lost));
+        let played = route.source.capture(shared, route.playback.flowing()).and_then(|lost| route.playback.play(&mut processor, shared, lost));
         let current = played.and_then(|()| {
             if checked.elapsed() < CHECK {
                 return Ok(true);

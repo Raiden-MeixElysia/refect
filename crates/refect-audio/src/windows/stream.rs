@@ -46,6 +46,11 @@ fn open(id: &str, flags: u32) -> WinResult<IAudioClient> {
     }
 }
 
+/// Whether a break in the capture falls within a sound; Windows also reports one where a sound begins.
+fn interrupts(flowing: bool, waiting: usize) -> bool {
+    flowing || waiting > 0
+}
+
 /// The default output, silenced while its audio is captured.
 pub(super) struct Source {
     pub(super) id: String,
@@ -59,6 +64,8 @@ pub(super) struct Source {
 
 impl Source {
     pub(super) fn open(id: &str) -> Result<Source, String> {
+        // Its mute may be one that Refect left while the output was not connected.
+        let left_muted = silenced::lists(id).map_err(|e| failed("capture", e))?;
         let source = || -> WinResult<Option<Source>> {
             unsafe {
                 let volume: IAudioEndpointVolume = system::device(id)?.Activate(CLSCTX_ALL, None)?;
@@ -69,7 +76,7 @@ impl Source {
                 let client = open(id, AUDCLNT_STREAMFLAGS_LOOPBACK)?;
                 let capture = client.GetService()?;
                 client.Start()?;
-                let was_muted = volume.GetMute()?.as_bool();
+                let was_muted = volume.GetMute()?.as_bool() && !left_muted;
                 let buffer = || Vec::with_capacity(BLOCK);
                 Ok(Some(Source { id: id.to_string(), client, capture, volume, was_muted, l: buffer(), r: buffer() }))
             }
@@ -96,8 +103,8 @@ impl Source {
         }
     }
 
-    /// Queues everything captured since the last call; true when Windows lost some of it.
-    pub(super) fn capture(&mut self, shared: &Shared) -> WinResult<bool> {
+    /// Queues everything captured since the last call; true when Windows lost some of a sound, which may be `flowing` already. Each loss is counted at once.
+    pub(super) fn capture(&mut self, shared: &Shared, flowing: bool) -> WinResult<bool> {
         let mut lost = false;
         self.l.clear();
         self.r.clear();
@@ -105,7 +112,11 @@ impl Source {
             while self.capture.GetNextPacketSize()? > 0 {
                 let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
                 self.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
-                lost |= flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0;
+                let broken = flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0;
+                if broken && interrupts(flowing, shared.queued() + self.l.len()) {
+                    shared.underrun();
+                    lost = true;
+                }
                 if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
                     self.l.resize(self.l.len() + frames as usize, 0.0);
                     self.r.resize(self.r.len() + frames as usize, 0.0);
@@ -169,7 +180,12 @@ impl Playback {
         }
     }
 
-    /// Waits for room in the output's buffer and fills it; `lost` says that captured audio is missing.
+    /// Whether captured audio plays now, rather than waiting for the queue to fill.
+    pub(super) fn flowing(&self) -> bool {
+        self.queue.flowing()
+    }
+
+    /// Waits for room in the output's buffer and fills it; `lost` says that a gap in the captured audio has been counted.
     pub(super) fn play(&mut self, processor: &mut Processor, shared: &Shared, lost: bool) -> WinResult<()> {
         unsafe {
             // A lost output stops signalling, and the next call then reports why.
@@ -177,7 +193,7 @@ impl Playback {
                 return Err(Error::from_thread());
             }
             let padding = self.client.GetCurrentPadding()? as usize;
-            let mut gap = self.queue.flowing() && (lost || padding == 0);
+            let mut gap = self.flowing() && padding == 0;
             let frames = self.depth.saturating_sub(padding);
             if frames > 0 {
                 if shared.queued() > BACKLOG {
@@ -185,14 +201,15 @@ impl Playback {
                     gap = true;
                 }
                 gap |= self.queue.follow(shared.queued());
-                self.clock.SetSampleRate(SAMPLE_RATE as f32 + self.queue.pull())?;
             }
-            if gap {
+            // A gap here may be what the loss left.
+            if gap && !lost {
                 shared.underrun();
             }
             if frames == 0 {
                 return Ok(());
             }
+            self.clock.SetSampleRate(SAMPLE_RATE as f32 + self.queue.pull())?;
             if !self.queue.flowing() {
                 processor.rest(frames);
             } else if !processor.play(frames) {
@@ -310,6 +327,13 @@ mod tests {
             assert!(resumed_after(START_WAITS, short_block));
             assert!(!resumed_after(START_WAITS + 1, short_block));
         }
+    }
+
+    #[test]
+    fn a_loss_counts_while_a_sound_waits_to_start() {
+        assert!(interrupts(false, 480));
+        assert!(interrupts(true, 0));
+        assert!(!interrupts(false, 0), "a sound begins");
     }
 
     #[test]

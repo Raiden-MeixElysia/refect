@@ -9,6 +9,7 @@ use objc2_core_audio::{
     kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject, kAudioObjectUnknown,
     kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
 };
+use std::fmt::Display;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
@@ -25,8 +26,49 @@ pub(super) struct Adjusted {
     started: (u64, u64),
     volume: f32,
     mute: bool,
+    /// What macOS last gave the process; missing while it does not use audio.
+    object: Option<AudioObjectID>,
+    /// Why its audio object could not be read, and whether the last one is still known to be right.
+    unfound: Option<String>,
+    sure: bool,
+    /// Why its start could not be read, which tells whether it is still the same process.
+    unread: Option<String>,
     /// What the audio thread multiplies the app by, as `f32` bits.
     gain: Arc<AtomicU32>,
+}
+
+impl Adjusted {
+    /// Takes in the process's audio object; when that cannot be read, the last one stays unless it is known not to belong to the process.
+    fn find<E: Display>(&mut self, found: Result<Option<AudioObjectID>, E>, belongs: impl FnOnce(AudioObjectID) -> Result<bool, E>) {
+        let failure = match found {
+            Ok(object) => {
+                self.object = object;
+                None
+            }
+            Err(e) => {
+                let checked = self.object.map(belongs);
+                if let Some(Ok(false)) = checked {
+                    self.object = None;
+                }
+                self.sure = matches!(checked, Some(Ok(true)));
+                Some(e.to_string())
+            }
+        };
+        note(&mut self.unfound, failure, self.process);
+    }
+
+    /// Why the app may play at its own volume.
+    fn doubt(&self) -> Option<&str> {
+        self.unread.as_deref().or(self.unfound.as_deref().filter(|_| !self.sure))
+    }
+}
+
+/// Keeps why a process cannot be read, and prints it once.
+fn note(known: &mut Option<String>, failure: Option<String>, process: u32) {
+    if let Some(e) = failure.as_ref().filter(|e| known.as_ref() != Some(e)) {
+        eprintln!("refect: process {process} could not be read: {e}");
+    }
+    *known = failure;
 }
 
 /// An adjusted app as a route captures it.
@@ -54,12 +96,11 @@ impl Mix {
 
     /// Forgets the apps that have ended; one that cannot be read keeps its volume.
     fn prune(&mut self) {
-        self.adjusted.retain(|app| match started(app.process) {
-            Ok(started) => started == Some(app.started),
-            Err(e) => {
-                eprintln!("refect: process {} could not be read: {e}", app.process);
-                true
-            }
+        self.adjusted.retain_mut(|app| {
+            let started = started(app.process);
+            let same = started.as_ref().map_or(true, |&started| started == Some(app.started));
+            note(&mut app.unread, started.err().map(|e| e.to_string()), app.process);
+            same
         });
     }
 }
@@ -83,13 +124,13 @@ pub(super) fn process_object(process: u32) -> Result<Option<AudioObjectID>, HalE
 pub(super) fn apart() -> Vec<Apart> {
     let mut mix = mix();
     mix.prune();
-    let object = |process| {
-        process_object(process).unwrap_or_else(|e| {
-            eprintln!("refect: process {process} was not captured apart: {e}");
-            None
-        })
-    };
-    mix.adjusted.iter().map(|app| Apart { process: app.process, object: object(app.process), gain: app.gain.clone() }).collect()
+    let mut apart = Vec::new();
+    for app in &mut mix.adjusted {
+        let process = app.process;
+        app.find(process_object(process), |object| Ok(present(hal::get::<i32>(object, kAudioProcessPropertyPID))? == Some(process as i32)));
+        apart.push(Apart { process: app.process, object: app.object, gain: app.gain.clone() });
+    }
+    apart
 }
 
 /// The processes that play audio now, other than Refect.
@@ -193,19 +234,30 @@ pub fn snapshot() -> Result<Snapshot, String> {
     read_snapshot().map_err(unreadable)
 }
 
-/// Reads a snapshot that also tells when no sound reaches Refect, which is how missing permission shows.
+/// Reads a snapshot that also tells which apps may not have their volume, and that no sound arrives, which is how missing permission shows.
 pub fn sync_snapshot() -> Result<Snapshot, String> {
     let mut snapshot = snapshot()?;
-    if mix().silenced {
-        snapshot.route_error = Some("No system audio received. Check Refect's permission in System Settings under Privacy & Security.".into());
+    let mix = mix();
+    let (mut names, mut causes) = (Vec::new(), Vec::new());
+    for app in &mix.adjusted {
+        // An app that has ended since is in no list.
+        if let (Some(cause), Some(shown)) = (app.doubt(), snapshot.apps.iter().find(|shown| shown.id == app.process)) {
+            names.push(shown.name.as_str());
+            causes.push(cause);
+        }
     }
+    causes.dedup();
+    let uncertain = (!names.is_empty()).then(|| format!("App volume or mute may not apply to {}: {}.", names.join(", "), causes.join("; ")));
+    let silenced = mix.silenced.then(|| "No system audio received. Check Refect's permission in System Settings under Privacy & Security.".into());
+    let errors: Vec<String> = uncertain.into_iter().chain(silenced).collect();
+    snapshot.route_error = (!errors.is_empty()).then(|| errors.join(" "));
     Ok(snapshot)
 }
 
 fn adjust(process: u32, change: impl FnOnce(&mut Adjusted)) -> Result<(), String> {
     // Refect must never capture itself.
-    let plays = process != std::process::id() && process_object(process).map_err(app_failed)?.is_some();
-    let started = started(process).map_err(app_failed)?.filter(|_| plays);
+    let object = process_object(process).map_err(app_failed)?.filter(|_| process != std::process::id());
+    let started = started(process).map_err(app_failed)?.filter(|_| object.is_some());
     let started = started.ok_or_else(|| app_failed(format!("process {process} plays no audio")))?;
     let mut mix = mix();
     mix.prune();
@@ -214,10 +266,11 @@ fn adjust(process: u32, change: impl FnOnce(&mut Adjusted)) -> Result<(), String
     }
     let known = mix.adjusted.iter().position(|a| a.process == process);
     let at = known.unwrap_or_else(|| {
-        mix.adjusted.push(Adjusted { process, started, volume: 1.0, mute: false, gain: Arc::new(AtomicU32::new(1f32.to_bits())) });
+        mix.adjusted.push(Adjusted { process, started, volume: 1.0, mute: false, object, unfound: None, sure: false, unread: None, gain: Arc::new(AtomicU32::new(1f32.to_bits())) });
         mix.adjusted.len() - 1
     });
     let app = &mut mix.adjusted[at];
+    (app.object, app.unfound) = (object, None);
     change(app);
     app.gain.store(if app.mute { 0f32 } else { app.volume }.to_bits(), Relaxed);
     Ok(())
@@ -253,6 +306,23 @@ mod tests {
         // Process 1 belongs to another user.
         assert!(started(1).unwrap().is_some_and(|first| first.0 < own.0));
         assert_eq!(started(999_999).unwrap(), None);
+    }
+
+    #[test]
+    fn an_app_that_cannot_be_found_stays_apart_unless_its_object_is_known_to_be_wrong() {
+        let gain = Arc::new(AtomicU32::new(0));
+        let mut app =
+            Adjusted { process: 7, started: (0, 0), volume: 1.0, mute: true, object: Some(70), unfound: None, sure: false, unread: None, gain };
+        app.find(Err("busy"), |object| Ok(object == 70));
+        assert!(app.object == Some(70) && app.doubt().is_none(), "the mute still holds");
+        app.find(Err("busy"), |_| Err("busy too"));
+        assert!(app.object == Some(70) && app.doubt() == Some("busy"), "nobody knows whether it holds");
+        app.find(Err("busy"), |_| Ok(false));
+        assert!(app.object.is_none() && app.doubt() == Some("busy"), "the app has another object now");
+        app.find(Ok::<_, &str>(Some(71)), |_| Ok(false));
+        assert!(app.object == Some(71) && app.doubt().is_none());
+        app.unread = Some("denied".into());
+        assert_eq!(app.doubt(), Some("denied"));
     }
 
     #[test]

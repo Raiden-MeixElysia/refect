@@ -5,7 +5,7 @@ mod route;
 pub mod system;
 
 use crate::devices::{NO_OUTPUT, next_output, settle};
-use crate::engine::{Shared, failed};
+use crate::engine::{Running, Shared, failed};
 use objc2::rc::autoreleasepool;
 use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
 use route::{Route, Taps};
@@ -135,17 +135,6 @@ impl Drop for Playing {
     }
 }
 
-/// Reports a panic of the audio thread.
-struct Running(Arc<Shared>);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        if thread::panicking() {
-            self.0.fail(failed("thread", "it panicked"));
-        }
-    }
-}
-
 struct Engine<'a> {
     taps: Taps,
     shared: &'a Arc<Shared>,
@@ -179,9 +168,13 @@ impl Engine<'_> {
         }
     }
 
+    /// Plays into `output`; only a route that passes its check is kept and shown.
     fn open(&self, output: &str) -> Result<Route, String> {
         let route = autoreleasepool(|_| Route::prepare(self.taps, output, self.shared, &self.heard))?;
         route.play()?;
+        if !route.holds().map_err(|e| failed("route", e))? {
+            return Err(failed("route", "the output changed while it opened"));
+        }
         mix().playback = Some(output.to_string());
         *lock(self.device) = output.to_string();
         Ok(route)
@@ -230,11 +223,11 @@ fn run(shared: &Arc<Shared>, device: &Mutex<String>, switches: Receiver<Switch>)
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
         // A route that cannot be checked is rebuilt, which reports an error that lasts.
-        let current = route.is_current().unwrap_or_else(|e| {
+        let holds = route.holds().unwrap_or_else(|e| {
             eprintln!("refect: the route could not be checked: {e}");
             false
         });
-        if !current {
+        if !holds || !route.captures_apart() {
             let output = route.uid.clone();
             drop(route);
             route = settle(40, || engine.reopen(&output))?;

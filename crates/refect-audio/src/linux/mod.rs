@@ -3,7 +3,7 @@
 pub mod system;
 
 use crate::devices::{NO_OUTPUT, next_output, unrouted};
-use crate::engine::{BLOCK, CHANNELS, Processor, Shared, failed};
+use crate::engine::{BLOCK, CHANNELS, Processor, Running, Shared, failed};
 use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
@@ -43,6 +43,7 @@ impl Handle {
         let (engine, target) = (shared.clone(), device.clone());
         let (stop, stopped) = pw::channel::channel();
         let spawned = thread::Builder::new().name("refect-audio".into()).spawn(move || {
+            let _running = Running(engine.clone());
             if let Err(error) = run(&engine, target, stopped) {
                 engine.fail(error);
             }

@@ -192,12 +192,16 @@ impl Route {
         }
     }
 
-    /// False once the output is gone, its rate changed, or another app was adjusted.
-    pub(super) fn is_current(&self) -> Result<bool, String> {
+    /// False once the output is gone or its rate changed.
+    pub(super) fn holds(&self) -> Result<bool, HalError> {
         let alive = present(hal::get::<u32>(self.output, kAudioDevicePropertyDeviceIsAlive))?.is_some_and(|alive| alive != 0);
         let rate = present(hal::get::<f64>(self.device, kAudioDevicePropertyNominalSampleRate))?;
-        let adjusted = system::apart().into_iter().map(|app| (app.process, app.object));
-        Ok(alive && rate == Some(self.rate) && adjusted.eq(self.adjusted.iter().copied()))
+        Ok(alive && rate == Some(self.rate))
+    }
+
+    /// False once another app was adjusted, or one of them plays anew.
+    pub(super) fn captures_apart(&self) -> bool {
+        system::apart().into_iter().map(|app| (app.process, app.object)).eq(self.adjusted.iter().copied())
     }
 }
 

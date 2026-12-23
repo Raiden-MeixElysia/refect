@@ -5,6 +5,7 @@ use realfft::{RealFftPlanner, RealToComplex};
 use refect_dsp::{Band, BandKind, Biquad, MAX_BANDS, Preset};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
 
 pub const CHANNELS: usize = 2;
 /// Bars in the output spectrum.
@@ -178,12 +179,27 @@ impl Shared {
     }
 
     fn ring(&self) -> MutexGuard<'_, Ring> {
-        self.ring.lock().unwrap_or_else(|e| e.into_inner())
+        self.ring.lock().unwrap_or_else(|poisoned| {
+            eprintln!("refect: a thread panicked while it used the captured audio");
+            self.ring.clear_poison();
+            poisoned.into_inner()
+        })
     }
 
     /// Counts one audible gap.
     pub(crate) fn underrun(&self) {
         self.underruns.fetch_add(1, Relaxed);
+    }
+}
+
+/// Reports a panic of the audio thread.
+pub(crate) struct Running(pub(crate) Arc<Shared>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.0.fail(failed("thread", "it panicked"));
+        }
     }
 }
 
@@ -444,6 +460,24 @@ fn bar_hz(position: f32) -> f32 {
 mod tests {
     use super::*;
     use refect_dsp::SAMPLE_RATE;
+
+    #[test]
+    fn a_panic_of_the_audio_thread_is_reported_and_leaves_the_audio_usable() {
+        let shared = Arc::new(Shared::new());
+        shared.state.store(1, Release);
+        let engine = shared.clone();
+        let ended = thread::spawn(move || {
+            let _running = Running(engine.clone());
+            let _ring = engine.ring();
+            panic!("a test panic");
+        });
+        assert!(ended.join().is_err());
+        let status = shared.status();
+        assert!(status.state == 2 && status.error.unwrap().contains("panicked"));
+        assert!(shared.ring.is_poisoned());
+        shared.capture(&[1.0], &[1.0]);
+        assert!(!shared.ring.is_poisoned(), "one panic is reported once");
+    }
 
     #[test]
     fn ring_keeps_the_newest_audio_and_pads_with_silence() {

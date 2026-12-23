@@ -1,4 +1,5 @@
-import { appInfo, computed, platform, Scroll, signal, Text, View } from "nsh";
+import { appInfo, computed, effect, platform, Scroll, signal, Text, View } from "nsh";
+import type { ViewRef } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
 import { Button, IconButton, SearchField, SegmentedControl, Switch } from "ely/ui";
 import { Session } from "refect-native";
@@ -7,6 +8,8 @@ import { css } from "./look";
 import { clear, clearAutoload, command, failed, linkKey, message, reject, setAutoload, setAutoPreamp, setLook } from "./session";
 import type { Look, Status } from "./session";
 import { narrow } from "./slide";
+import { check, download, openRelease, restart, step, update, updateError } from "./updates";
+import { aboutAsked } from "./window";
 
 const FOLDER = "folder";
 
@@ -190,8 +193,43 @@ async function openFolder() {
   }
 }
 
+/** The one thing to do about updates now. */
+function UpdateButton() {
+  if (step() === "ready") return <Button label={copy.updateRestart} variant="primary" size="small" onPress={restart} />;
+  if (step() === "installing") return <Button label={copy.updateInstalling} variant="primary" size="small" disabled />;
+  if (step() === "checking") return <Button label={copy.updateChecking} variant="outline" size="small" disabled />;
+  if (step() !== "available") return <Button label={copy.updateCheck} variant="outline" size="small" onPress={check} />;
+  if (update()!.canInstall) return <Button label={copy.updateInstall} variant="primary" size="small" onPress={download} />;
+  return <Button label={copy.updateOpen} variant="primary" size="small" onPress={openRelease} />;
+}
+
+function Updates() {
+  const news = () => (update() ? copy.updateAvailable(update()!.version) : step() === "current" ? copy.updateCurrent : "");
+  return (
+    <View class="gap-6">
+      <View class="-mt-1 flex-row flex-wrap items-baseline gap-x-6 gap-y-2">
+        <Text class="text-base text-muted-foreground tabular-nums">{copy.version(appInfo().version ?? "")}</Text>
+        {news() !== "" && <Text class="text-base font-semibold text-foreground tabular-nums">{news()}</Text>}
+      </View>
+      {updateError() !== "" && <Text role="alert" class="text-sm text-destructive">{updateError()}</Text>}
+      <View class="flex-row flex-wrap gap-6">
+        {[step()].map(() => <UpdateButton />)}
+        <Button label={copy.openFolder} variant="outline" size="small" onPress={openFolder} />
+      </View>
+    </View>
+  );
+}
+
 /** Everything that is set once and left alone. */
 export function Settings(props: { status: Status; onBack: () => void }) {
+  let about!: ViewRef;
+  effect(() => {
+    if (!aboutAsked()) return;
+    queueMicrotask(() => {
+      aboutAsked.set(false);
+      about.reveal({ animated: false });
+    });
+  });
   return (
     <View class="flex-1 gap-9">
       <View class="flex-row items-center gap-9">
@@ -206,12 +244,11 @@ export function Settings(props: { status: Status; onBack: () => void }) {
             {[failed("auto-preamp")].map(() => <Toggle label={copy.autoPreamp} on={props.status.auto_preamp} onChange={setAutoPreamp} />)}
           </Section>
           <PresetSettings status={props.status} />
-          <Section title={copy.about}>
-            <Text class="text-base text-muted-foreground tabular-nums">{copy.version(appInfo().version ?? "")}</Text>
-            <View class="items-start">
-              <Button label={copy.openFolder} variant="outline" size="small" onPress={openFolder} />
-            </View>
-          </Section>
+          <View ref={(view) => (about = view)}>
+            <Section title={copy.about}>
+              <Updates />
+            </Section>
+          </View>
         </View>
       </Scroll>
     </View>

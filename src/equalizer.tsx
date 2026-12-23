@@ -6,10 +6,11 @@ import { Curve } from "./curve";
 import { hertz, shortHertz, signed } from "./format";
 import { Library } from "./library";
 import { CheckItem, Dropdown } from "./menu";
-import { advanced, endNaming, Naming, PresetActions, Sidebar } from "./presets";
+import { advanced, DeleteDialog, endNaming, Naming, PresetActions, Sidebar } from "./presets";
 import { appKey, editBand, failed, refused, setApp, setAutoOutput, setBypass, setLook, setOutput, setPreamp, settled, status } from "./session";
 import type { App, Band, Output, Status } from "./session";
 import { Settings } from "./settings";
+import { drawer, page, show } from "./window";
 import { Docked, Drawer, narrow, SIDEBAR, slideNext } from "./slide";
 
 /** The least room, in points, that the faders and the dials fit in side by side, and the curve and the apps. */
@@ -214,12 +215,6 @@ function Problems(props: { text: string }) {
 /** The equalizer: its response, its bands, where it plays and what it equalizes. */
 export function EqualizerScreen() {
   const selected = signal(1);
-  const page = signal<"equalizer" | "library" | "settings">("equalizer");
-  const drawer = signal(false);
-  const show = (next: "equalizer" | "library" | "settings") => {
-    drawer.set(false);
-    page.set(next);
-  };
   const home = () => show("equalizer");
   const docked = computed(() => !narrow() && status()?.look.sidebar_pinned === true);
   const room = computed(() => windowSize().width - (docked() ? SIDEBAR : 0) - (narrow() ? 64 : 96));
@@ -279,6 +274,7 @@ export function EqualizerScreen() {
           {problems() !== "" ? <Problems text={problems()} /> : <Text class="text-muted-foreground">{copy.starting}</Text>}
         </View>
       )}
+      <DeleteDialog />
     </View>
   );
 }

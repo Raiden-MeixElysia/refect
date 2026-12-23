@@ -161,15 +161,15 @@ function refresh() {
   actual.set(JSON.parse(Session.status()).data);
 }
 
-/** Starts the session and follows it; a session that cannot start says why. */
+/** Starts the session and follows it, saying why if it cannot; false while another Refect runs. */
 export function start(systemDark: boolean, reducedMotion: boolean) {
   try {
-    Session.start(systemDark, reducedMotion);
+    if (!Session.start(systemDark, reducedMotion)) return false;
+    setInterval(refresh, POLL);
   } catch (error) {
     refused.set({ start: message(error) });
-    return;
   }
-  setInterval(refresh, POLL);
+  return true;
 }
 
 function accept(key: string) {

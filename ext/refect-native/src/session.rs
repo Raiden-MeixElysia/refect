@@ -491,7 +491,7 @@ pub struct Running {
 
 impl Running {
     /// Starts answering `refect-cli`, and equalizing when `audio` is set; fails while another Refect answers.
-    pub fn start(mut session: Session, audio: bool) -> Result<Running, String> {
+    pub fn start(mut session: Session, audio: bool) -> Result<Option<Running>, String> {
         let unopened = |e: std::io::Error| format!("Could not open local control channel: {e}.");
         let (events, received) = channel();
         let (clients, failures) = (events.clone(), events.clone());
@@ -501,12 +501,14 @@ impl Running {
         };
         let server = match Listener::bind().and_then(|l| Server::start(l, move |line| answer(&clients, line), failed)) {
             Ok(server) => Some(server),
-            Err(e) if e.kind() == ErrorKind::AddrInUse => return Err(unopened(e)),
+            Err(e) if e.kind() == ErrorKind::AddrInUse => return Ok(None),
             Err(e) => {
                 session.report("control", Some(unopened(e)));
                 None
             }
         };
+        // Without the channel macOS cannot tell whether another Refect equalizes already.
+        let audio = audio && (server.is_some() || !cfg!(target_os = "macos"));
         let looks = events.clone();
         let view = session.view.clone();
         let stopping = Arc::new(AtomicBool::new(false));
@@ -519,7 +521,7 @@ impl Running {
             session.run(&received, &stop);
         };
         let thread = thread::Builder::new().name("refect-session".into()).spawn(run).map_err(|e| e.to_string())?;
-        Ok(Running { server, view, stopping, events, thread: Some(thread) })
+        Ok(Some(Running { server, view, stopping, events, thread: Some(thread) }))
     }
 
     pub fn view(&self) -> &View {

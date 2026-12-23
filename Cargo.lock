@@ -3160,7 +3160,7 @@ dependencies = [
 
 [[package]]
 name = "refect"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "refect-audio",
  "refect-core",
@@ -3174,7 +3174,7 @@ dependencies = [
 
 [[package]]
 name = "refect-audio"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "libc",
  "objc2 0.6.5",
@@ -3191,7 +3191,7 @@ dependencies = [
 
 [[package]]
 name = "refect-cli"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "refect-core",
  "refect-dsp",
@@ -3200,7 +3200,7 @@ dependencies = [
 
 [[package]]
 name = "refect-core"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "libc",
  "refect-dsp",
@@ -3211,7 +3211,7 @@ dependencies = [
 
 [[package]]
 name = "refect-dsp"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3219,7 +3219,7 @@ dependencies = [
 
 [[package]]
 name = "refect-native"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "nsh-core",
  "refect-audio",

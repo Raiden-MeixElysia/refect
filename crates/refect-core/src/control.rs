@@ -109,9 +109,9 @@ mod unix {
     pub type Address = PathBuf;
     pub type Stream = std::os::unix::net::UnixStream;
 
-    /// `$XDG_RUNTIME_DIR/refect.sock`, or a per-user path in `/tmp`.
+    /// `$XDG_RUNTIME_DIR/refect.sock`, or a per-user path in `/tmp`; always that on macOS, where it alone keeps Refect single.
     fn path() -> PathBuf {
-        match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty() && !cfg!(target_os = "macos")) {
             Some(dir) => PathBuf::from(dir).join("refect.sock"),
             None => PathBuf::from(format!("/tmp/refect-{}.sock", unsafe { libc::getuid() })),
         }

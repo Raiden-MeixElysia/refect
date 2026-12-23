@@ -6,6 +6,7 @@ import { signed } from "./format";
 import { ActionItem, Dropdown, OptionsMenu } from "./menu";
 import { clear, command, message, opened, preview, reject, setPresetList } from "./session";
 import type { Listed, PresetList, Status } from "./session";
+import { deleting } from "./window";
 
 const FILE = "file";
 const LARGEST = 4 * 1024 * 1024;
@@ -113,17 +114,18 @@ function PresetRow(props: { preset: Listed; compact: boolean; onOpen: () => void
 }
 
 /** Asks before a saved preset's file goes. */
-export function DeleteDialog(props: { preset: Listed | null; onClose: () => void }) {
+export function DeleteDialog() {
+  const close = () => deleting.set(null);
   const remove = () => {
-    act("delete", untracked(() => props.preset)!);
-    props.onClose();
+    act("delete", untracked(deleting)!);
+    close();
   };
   return (
-    <Dialog open={props.preset !== null} title={copy.deleteTitle(props.preset?.name ?? "")} variant="destructive" backdrop="dim" onClose={props.onClose}>
+    <Dialog open={deleting() !== null} title={copy.deleteTitle(deleting()?.name ?? "")} variant="destructive" backdrop="dim" onClose={close}>
       <View class="py-3 gap-9">
         <Text class="text-base text-muted-foreground">{copy.deleteBody}</Text>
         <View class="flex-row justify-end gap-3">
-          <Button label={copy.cancel} variant="outline" onPress={props.onClose} />
+          <Button label={copy.cancel} variant="outline" onPress={close} />
           <Button label={copy.delete} variant="accent" onPress={remove} />
         </View>
       </View>
@@ -134,7 +136,6 @@ export function DeleteDialog(props: { preset: Listed | null; onClose: () => void
 /** The user's presets, and the way to more of them. */
 export function Sidebar(props: { status: Status; drawn: boolean; onBrowse: () => void; onSettings: () => void; onOpen: () => void; onHide: () => void }) {
   const query = signal("");
-  const leaving = signal<Listed | null>(null);
   /** Rows stay as they are, under the pointer too, until one of them changes. */
   const rows = computed(() => JSON.stringify(rowsOf(props.status, query())));
   /** The row under the pointer, by its key: the row may be drawn anew there. */
@@ -187,14 +188,13 @@ export function Sidebar(props: { status: Status; drawn: boolean; onBrowse: () =>
                   "title" in now ? (
                     <Text class="pt-6 pb-3 text-xs text-muted-foreground">{now.title}</Text>
                   ) : (
-                    <PresetRow preset={now.preset} compact={props.status.preset_list.compact} onOpen={props.onOpen} onDelete={() => leaving.set(now.preset)} />
+                    <PresetRow preset={now.preset} compact={props.status.preset_list.compact} onOpen={props.onOpen} onDelete={() => deleting.set(now.preset)} />
                   ),
                 )}
               </View>
             );
           }}
         </List>
-        <DeleteDialog preset={leaving()} onClose={() => leaving.set(null)} />
       </View>
       <View class="gap-3">
         <Button label={copy.newPreset} variant="primary" onPress={create} />

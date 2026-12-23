@@ -58,16 +58,16 @@ pub struct Session;
 
 #[module]
 impl Session {
-    /// Starts equalizing the system's audio, once.
-    pub fn start(system_dark: bool, reduced_motion: bool) -> Result<(), String> {
+    /// Starts equalizing the system's audio, once; false while another Refect does.
+    pub fn start(system_dark: bool, reduced_motion: bool) -> Result<bool, String> {
         let mut running = running();
         if running.is_none() {
             let around = Surroundings { system_dark, reduced_motion };
             let mirror = paths::cache_dir()?.join("status.json");
             let session = session::Session::new(State::open(paths::config_dir()?), mirror, around);
-            *running = Some(Running::start(session, true)?);
+            *running = Running::start(session, true)?;
         }
-        Ok(())
+        Ok(running.is_some())
     }
 
     /// Tells the session how the desktop looks now.

@@ -8,34 +8,52 @@ on:
 permissions:
   contents: read
 
+env:
+  NSH_VERSION: v0.10.1
+
 jobs:
   build:
-    name: Build ${{ matrix.asset }}
+    name: Package ${{ matrix.target }} on ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
-            asset: refect-linux-x86_64
-          - runner: ubuntu-24.04-arm
-            asset: refect-linux-aarch64
+          - { runner: ubuntu-24.04, target: linux }
+          - { runner: ubuntu-24.04-arm, target: linux }
+          - { runner: windows-latest, target: windows }
+          - { runner: macos-15, target: macos, sign: "--sign -" }
+          - { runner: macos-15-intel, target: macos, sign: "--sign -" }
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Install Linux build dependencies
-        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev libpipewire-0.3-dev libxkbcommon-dev pkg-config
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-      - name: Build Refect
-        run: cargo build --locked --release --package refect
-      - name: Stage updater asset
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev libpipewire-0.3-dev libxkbcommon-dev pkg-config libgtk-4-dev
+      - name: Install NSH
+        if: runner.os != 'Windows'
         run: |
-          install -m 755 target/release/refect "${{ matrix.asset }}"
-          strip "${{ matrix.asset }}" || true
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+      - name: Install NSH on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          "$env:LOCALAPPDATA\nsh\bin" >> $env:GITHUB_PATH
+      - name: Package
+        run: nsh package --target ${{ matrix.target }} ${{ matrix.sign }} .
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.asset }}
-          path: ${{ matrix.asset }}
+          name: package-${{ matrix.runner }}
+          path: .nsh/out/Refect-*-*-*
           if-no-files-found: error
           retention-days: 1
 
@@ -45,11 +63,21 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag is the app's version
+        run: test "$GITHUB_REF_NAME" = "v$(jq -r .version nsh.json)"
       - uses: actions/download-artifact@v4
         with:
-          pattern: refect-linux-*
+          pattern: package-*
+          path: dist
           merge-multiple: true
+      - name: Install NSH
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+      - name: Write the update manifest
+        run: nsh update-manifest --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" --out dist dist/*
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" refect-linux-x86_64 refect-linux-aarch64 --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes

@@ -2,9 +2,9 @@ import { computed, List, signal, Text, untracked, View } from "nsh";
 import { Button, SearchField } from "ely/ui";
 import { Catalog } from "refect-native";
 import { copy } from "./copy";
-import { DeleteDialog } from "./presets";
 import { clear, command, download, message, reject } from "./session";
 import type { Listed, Status } from "./session";
+import { deleting } from "./window";
 
 const CATALOG = "catalog";
 const PAGE = 100;
@@ -81,7 +81,6 @@ function OfferRow(props: { offer: Offer; onDelete: (preset: Listed) => void }) {
 export function Library(props: { status: Status; onBack: () => void }) {
   const query = signal("");
   const limit = signal(PAGE);
-  const leaving = signal<Listed | null>(null);
   const bundled = Catalog.bundled();
   if (untracked(loads) === 0) load();
 
@@ -135,14 +134,13 @@ export function Library(props: { status: Status; onBack: () => void }) {
                       {now.count && <Text class="text-sm text-muted-foreground tabular-nums">{now.count}</Text>}
                     </View>
                   ) : (
-                    <OfferRow offer={now.offer} onDelete={(preset) => leaving.set(preset)} />
+                    <OfferRow offer={now.offer} onDelete={(preset) => deleting.set(preset)} />
                   ),
                 )}
               </View>
             );
           }}
         </List>
-        <DeleteDialog preset={leaving()} onClose={() => leaving.set(null)} />
       </View>
     </View>
   );

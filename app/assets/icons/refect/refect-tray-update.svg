@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Refect</title>
+  <desc>Refect's four faders in the theme's main color, sized for the tray, with a dot for an update.</desc>
+  <defs>
+    <linearGradient id="main" gradientUnits="userSpaceOnUse" x1="2" y1="2" x2="19" y2="18">
+      <stop stop-color="#9c94c8"/>
+      <stop offset="1" stop-color="#b5b0d4"/>
+    </linearGradient>
+  </defs>
+  <!-- The app's four faders, widened to fill the tray box. -->
+  <g transform="translate(32 32) scale(3.2) translate(-10.5 -9.5)" fill="none" stroke="url(#main)" stroke-width="2.9" stroke-linecap="round">
+    <path d="M3 12V16.5M8 4.5V16.5M13 8.5V16.5M18 2.5V16.5"/>
+  </g>
+  <circle cx="52" cy="52" r="10" fill="#ff743e"/>
+</svg>

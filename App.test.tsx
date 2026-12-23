@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { headsFor } from "./src/menu";
+import { tooltip } from "./src/tray";
 
 test("the window waits for the session", async () => {
   const app = await open("./Main.tsx", { width: 1120, height: 740 });
@@ -645,4 +646,99 @@ test("the button slides the docked sidebar away", async () => {
   expect(app.shows("Desk Speakers")).toBe(true);
   await app.clock!.runFor(300);
   expect(app.shows("Desk Speakers")).toBe(false);
+});
+
+test("closing the window leaves Refect running until it is opened again", async () => {
+  const app = await open("./test/Tray.tsx", { width: 1120, height: 740, platform: "linux" });
+  await app.waitFor("Late Night");
+  await app.window("main").pressClose();
+  expect(app.windowIds()).toEqual([]);
+  expect(app.quit()).toBe(false);
+  await app.reopen();
+  expect(app.windowIds()).toEqual(["main"]);
+  await app.waitFor("Late Night");
+});
+
+const PAGE = "https://github.com/wixisse/refect/releases/tag/v9.1.0";
+const FOUND = { version: "9.1.0", url: "https://example.com/refect.zip", canInstall: true, shell: false };
+
+async function about(updater: Record<string, unknown>) {
+  const app = await open("./test/Demo.tsx", { width: 1120, height: 1600, modules: { "nsh/updater": updater } as any });
+  await app.waitFor("Late Night");
+  await app.press("SETTINGS");
+  await app.press("CHECK FOR UPDATES");
+  return app;
+}
+
+test("an update is downloaded and then started on request", async () => {
+  const done: string[] = [];
+  const app = await about({ checkForUpdate: () => FOUND, downloadUpdate: () => void done.push("download"), installOnQuit: () => void done.push("on quit"), installAndRestart: () => new Promise((end) => setTimeout(end, 300, done.push("restart"))) });
+  await app.waitFor("Version 9.1.0 available");
+  await app.press("INSTALL UPDATE");
+  await app.waitFor("RESTART REFECT");
+  expect(done).toEqual(["download", "on quit"]);
+  await app.press("RESTART REFECT");
+  await app.waitFor("INSTALLING");
+  expect(done).toEqual(["download", "on quit", "restart"]);
+});
+
+test("a failed download says why and can be tried again", async () => {
+  const app = await about({ checkForUpdate: () => FOUND, downloadUpdate: () => { throw new Error("no route"); } });
+  await app.press("INSTALL UPDATE");
+  await app.waitFor("Could not install update; current version unchanged: no route.");
+  await app.waitFor("INSTALL UPDATE");
+});
+
+test("a failed check says why, and no news says so", async () => {
+  let online = false;
+  const app = await about({ checkForUpdate: () => { if (!online) throw new Error("offline"); return null; } });
+  await app.waitFor("Could not check for updates: offline.");
+  online = true;
+  await app.press("CHECK FOR UPDATES");
+  await app.waitFor("Up to date");
+  expect(app.shows("Could not check for updates: offline.")).toBe(false);
+});
+
+test("where Refect cannot replace itself the release page opens", async () => {
+  const app = await about({ checkForUpdate: () => ({ ...FOUND, canInstall: false }) });
+  await app.press("OPEN RELEASE PAGE");
+  expect(app.openedUrls()).toEqual([PAGE]);
+  await app.failOpenUrls("https://github.com/*");
+  await app.press("OPEN RELEASE PAGE");
+  await app.waitFor(`Could not open release page: ${PAGE}.`);
+});
+
+test("the tray's update item shows the About section", async () => {
+  const app = await open("./test/About.tsx", { width: 1120, height: 740 });
+  await app.waitFor("CHECK FOR UPDATES");
+  await app.waitUntil(() => app.layout("CHECK FOR UPDATES")!.y < 740);
+  expect(app.layout("CHECK FOR UPDATES")!.clipped).toBe(false);
+});
+
+test("the tray's update item is not left behind the drawer or a question", async () => {
+  for (const [width, cover, text] of [[780, "label:Show presets sidebar", "SETTINGS"], [1120, "label:Delete Desk Speakers", "CANCEL"]] as const) {
+    const app = await open("./test/AskAbout.tsx", { width, height: 740, clock: {} });
+    await app.press(cover);
+    await app.waitFor(text);
+    await app.clock!.runFor(6000);
+    expect(app.shows("CHECK FOR UPDATES")).toBe(true);
+    expect(app.shows(text)).toBe(false);
+  }
+});
+
+test("a long preset name leaves the rest of the tray's tooltip readable", () => {
+  const name = "🎧".repeat(100);
+  const tip = tooltip(name, true, "9.1.0");
+  expect(tip.length <= 127).toBe(true);
+  expect(tip.endsWith("🎧… (bypassed) - Update 9.1.0 available")).toBe(true);
+  expect(tooltip(name, true, undefined).endsWith("🎧… (bypassed)")).toBe(true);
+  expect(tooltip("Late Night", false, undefined)).toBe("Refect: Late Night");
+});
+
+test("a failed restart keeps the update waiting", async () => {
+  const app = await about({ checkForUpdate: () => FOUND, downloadUpdate: () => {}, installOnQuit: () => {}, installAndRestart: () => { throw new Error("disk full"); } });
+  await app.press("INSTALL UPDATE");
+  await app.press("RESTART REFECT");
+  await app.waitFor("Could not restart to install update; Refect will try again on quit: disk full.");
+  expect(app.shows("RESTART REFECT")).toBe(true);
 });

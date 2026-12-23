@@ -50,8 +50,8 @@ fn the_client_drives_a_running_session() {
     assert_eq!(stopped.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&stopped.stdout).contains("Refect is not running."));
 
-    let running = start().unwrap();
-    assert!(start().err().unwrap().starts_with("Could not open local control channel: "));
+    let running = start().unwrap().unwrap();
+    assert!(start().unwrap().is_none());
     mirrored(&mirror, &ask(&home, &["status"]));
     ask(&home, &["install", "Sennheiser", "HD", "600"]);
     let status = ask(&home, &["preset", "hd 600"]);
@@ -104,7 +104,7 @@ fn a_chosen_output_is_kept_and_the_default_comes_back() {
     let around = Surroundings { system_dark: true, reduced_motion: false };
     let session = Session::new(State::open(dir.clone()), dir.join("status.json"), around);
     let default = pactl(&["get-default-sink"]);
-    let running = Running::start(session, true).unwrap();
+    let running = Running::start(session, true).unwrap().unwrap();
     let wait = |what: &str, ready: &dyn Fn() -> bool| {
         let deadline = Instant::now() + Duration::from_secs(12);
         while !ready() {

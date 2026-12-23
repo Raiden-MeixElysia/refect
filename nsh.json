@@ -4,6 +4,8 @@
   "version": "0.2.0",
   "build": 1,
   "singleInstance": true,
+  "updater": { "github": "wixisse/refect" },
+  "macos": { "infoPlist": { "NSAudioCaptureUsageDescription": "Refect captures system audio to apply your equalizer settings before playback." } },
   "icon": {
     "macos": "app/assets/icons/refect/refect-512.png",
     "windows": "app/assets/icons/refect/refect-256.png",

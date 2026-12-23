@@ -126,6 +126,11 @@ export const copy = {
   rowsDetailed: "Detailed",
   rowPreamp: (db: string) => `Preamp ${db}`,
   followOutput: "Follow system default",
+  showSidebar: "Show presets sidebar",
+  hideSidebar: "Hide presets sidebar",
+  closeSidebar: "Close presets drawer",
+  presetOptions: "Preset actions",
+  sidebarAnimation: "Sidebar animation",
   fileTooLarge: (name: string) => `Could not import ${name}: file is larger than 4 MB.`,
 };
 

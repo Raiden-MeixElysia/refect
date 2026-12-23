@@ -6,6 +6,7 @@ import { copy } from "./copy";
 import { css } from "./look";
 import { clear, clearAutoload, command, failed, linkKey, message, reject, setAutoload, setAutoPreamp, setLook } from "./session";
 import type { Look, Status } from "./session";
+import { narrow } from "./slide";
 
 const FOLDER = "folder";
 
@@ -29,9 +30,9 @@ const STYLES: Choice[] = [["bars", copy.vizBars], ["line", copy.vizLine], ["mirr
 
 function Section(props: { title: string; children?: JSX.Element }) {
   return (
-    <View class="flex-row gap-12">
+    <View class={narrow() ? "gap-9" : "flex-row gap-12"}>
       <Text class="-mt-1.5 w-36 text-lg font-semibold text-foreground">{props.title}</Text>
-      <View class="flex-1 gap-9">{props.children}</View>
+      <View class={narrow() ? "gap-9" : "flex-1 gap-9"}>{props.children}</View>
     </View>
   );
 }
@@ -128,6 +129,7 @@ function AppearanceSettings(props: { look: Look; status: Status }) {
         <Accent status={props.status} />
         <Choose label={copy.font} choices={fonts()} value={props.look.font} onChoose={(font) => setLook({ font })} />
         <Choose label={copy.textSize} choices={SIZES} value={props.look.text_size} onChoose={(text_size) => setLook({ text_size })} />
+        <Toggle label={copy.sidebarAnimation} on={props.look.sidebar_animation} onChange={(sidebar_animation) => setLook({ sidebar_animation })} />
         {platform.os === "linux" && <Choose label={copy.corner} choices={CORNERS} value={props.look.corner} onChoose={(corner) => setLook({ corner })} />}
       </View>
       {!omarchy() && <Themes status={props.status} />}
@@ -163,7 +165,7 @@ function PresetSettings(props: { status: Status }) {
         <Text class="text-sm text-muted-foreground">{links().length ? copy.autoloadList : copy.autoloadEmpty}</Text>
         {links().map(([name, preset]) => (
           <View class="group h-10 flex-row items-center gap-6">
-            <Text class="w-60 text-base font-semibold text-foreground truncate">{labelOf(name)}</Text>
+            <Text class={`text-base font-semibold text-foreground truncate ${narrow() ? "flex-1" : "w-60"}`}>{labelOf(name)}</Text>
             <Text class="flex-1 text-base text-muted-foreground truncate">{preset}</Text>
             <View class="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
               <IconButton glyph="minus" label={copy.autoloadRemove(labelOf(name))} variant="quiet" size="small" onPress={() => setAutoload(name, false)} />

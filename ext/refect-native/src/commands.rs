@@ -11,9 +11,9 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 /// The settings that only change how the window looks.
-const LOOK: [&str; 13] = [
+const LOOK: [&str; 14] = [
     "theme", "theme_pack", "accent", "font", "text_size", "user_scale", "corner", "show_grid", "show_preamp", "fill_curve", "show_spectrum",
-    "viz", "sidebar_animation",
+    "viz", "sidebar_animation", "sidebar_pinned",
 ];
 
 pub fn look(settings: &Settings) -> Value {

@@ -58,6 +58,7 @@ export interface Look {
   show_spectrum: boolean;
   viz: string;
   sidebar_animation: boolean;
+  sidebar_pinned: boolean;
 }
 
 /** The look the settings resolve to; colors are `#aarrggbb`. */

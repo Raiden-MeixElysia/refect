@@ -3,7 +3,7 @@ import { pickSavePath } from "nsh/desktop";
 import { Button, Dialog, Icon, IconButton, SearchField, TextField } from "ely/ui";
 import { copy } from "./copy";
 import { signed } from "./format";
-import { OptionsMenu } from "./menu";
+import { ActionItem, Dropdown, OptionsMenu } from "./menu";
 import { clear, command, message, opened, preview, reject, setPresetList } from "./session";
 import type { Listed, PresetList, Status } from "./session";
 
@@ -132,7 +132,7 @@ export function DeleteDialog(props: { preset: Listed | null; onClose: () => void
 }
 
 /** The user's presets, and the way to more of them. */
-export function Sidebar(props: { status: Status; onBrowse: () => void; onSettings: () => void; onOpen: () => void }) {
+export function Sidebar(props: { status: Status; drawn: boolean; onBrowse: () => void; onSettings: () => void; onOpen: () => void; onHide: () => void }) {
   const query = signal("");
   const leaving = signal<Listed | null>(null);
   /** Rows stay as they are, under the pointer too, until one of them changes. */
@@ -156,10 +156,13 @@ export function Sidebar(props: { status: Status; onBrowse: () => void; onSetting
     if (!untracked(() => props.status.creating)) start("flat");
   };
   return (
-    <View class="w-72 p-9 gap-6 bg-card">
-      <View class="group h-8 flex-row items-center justify-between">
-        <Text class="text-lg font-semibold text-foreground">{copy.presets}</Text>
+    <View class="w-72 h-full p-9 gap-6 bg-card">
+      <View class="group h-8 flex-row items-center gap-1">
+        <Text class="flex-1 text-lg font-semibold text-foreground">{copy.presets}</Text>
         <ListOptions list={props.status.preset_list} />
+        <View class={props.drawn ? "" : REVEALED}>
+          <IconButton glyph={props.drawn ? "close" : "menu"} label={props.drawn ? copy.closeSidebar : copy.hideSidebar} variant="quiet" size="small" onPress={props.onHide} />
+        </View>
       </View>
       <SearchField label={copy.searchPresets} placeholder={copy.searchPresets} clear={copy.clearSearch} variant="quiet" onChange={(e) => query.set(e.value)} onClear={() => query.set("")} />
       <View class="flex-1">
@@ -234,16 +237,38 @@ async function pickText() {
 }
 
 /** What can be done with the open preset: its edits first, the rest under the pointer. */
-export function PresetActions(props: { status: Status }) {
+export function PresetActions(props: { status: Status; narrow: boolean }) {
   const saved = () => props.status.library.some((preset) => preset.active && preset.group_key === "saved");
+  const saveCopy = () => command("new", { cmd: "new", from: "copy", opened: opened() });
+  const exportOpen = () => exportFile(untracked(() => props.status.preset.name));
   return (
-    <View class="h-8 flex-row items-center gap-6">
-      {props.status.preset.modified && saved() && <Button label={copy.saveChanges} variant="accent" size="small" onPress={() => actOnOpen("save")} />}
-      {props.status.preset.modified && <Button label={copy.revert} variant="link" size="small" onPress={() => actOnOpen("revert")} />}
-      <View class={`flex-row gap-6 ${REVEALED}`}>
-        <Button label={copy.saveCopy} variant="link" size="small" onPress={() => command("new", { cmd: "new", from: "copy", opened: opened() })} />
-        <Button label={copy.exportFile} variant="link" size="small" onPress={() => exportFile(untracked(() => props.status.preset.name))} />
-      </View>
+    <View>
+      {props.narrow ? (
+        <View class="h-12 flex-row items-center gap-3">
+          {props.status.preset.modified && saved() && <Button label={copy.saveChanges} variant="accent" size="small" onPress={() => actOnOpen("save")} />}
+          <Dropdown
+            align="end"
+            trigger={
+              <View role="button" accessibilityLabel={copy.presetOptions} class="w-8 h-8 items-center justify-center rounded-lg hover:bg-muted focus-visible:bg-muted">
+                <Icon glyph="more" size="small" />
+              </View>
+            }
+          >
+            {props.status.preset.modified && <ActionItem label={copy.revert} onSelect={() => actOnOpen("revert")} />}
+            <ActionItem label={copy.saveCopy} onSelect={saveCopy} />
+            <ActionItem label={copy.exportFile} onSelect={exportOpen} />
+          </Dropdown>
+        </View>
+      ) : (
+        <View class="h-8 flex-row items-center gap-6">
+          {props.status.preset.modified && saved() && <Button label={copy.saveChanges} variant="accent" size="small" onPress={() => actOnOpen("save")} />}
+          {props.status.preset.modified && <Button label={copy.revert} variant="link" size="small" onPress={() => actOnOpen("revert")} />}
+          <View class={`flex-row gap-6 ${REVEALED}`}>
+            <Button label={copy.saveCopy} variant="link" size="small" onPress={saveCopy} />
+            <Button label={copy.exportFile} variant="link" size="small" onPress={exportOpen} />
+          </View>
+        </View>
+      )}
     </View>
   );
 }
@@ -263,7 +288,7 @@ export function Naming(props: { status: Status }) {
         </View>
         <Button label={copy.advanced} variant={advanced() ? "primary" : "outline"} size="small" onPress={() => advanced.set(!untracked(advanced))} />
       </View>
-      <View class="h-8 flex-row items-center gap-3">
+      <View class="min-h-8 flex-row flex-wrap items-center gap-3">
         <Button label={copy.save} variant="accent" size="small" onPress={save} />
         <Button label={copy.cancel} variant="link" size="small" onPress={() => command("new", { cmd: "cancel-new", opened: opened() })} />
         <Button label={copy.startFlat} variant="link" size="small" onPress={() => start("flat")} />

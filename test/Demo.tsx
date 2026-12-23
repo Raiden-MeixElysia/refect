@@ -25,7 +25,7 @@ actual.set({
   linked: true,
   output: "a",
   output_label: "Studio Monitors",
-  look: { theme: "light", theme_pack: "vercel", accent: "amber", font: "sans", text_size: "default", user_scale: 1, corner: "default", show_grid: true, show_preamp: true, fill_curve: true, show_spectrum: true, viz: "bars", sidebar_animation: true },
+  look: { theme: "light", theme_pack: "vercel", accent: "amber", font: "sans", text_size: "default", user_scale: 1, corner: "default", show_grid: true, show_preamp: true, fill_curve: true, show_spectrum: true, viz: "bars", sidebar_animation: true, sidebar_pinned: true },
   appearance: { dark: false, theme: "light", theme_pack: "vercel", theme_pack_name: "Vercel", font: "sans", text_scale: 1, user_scale: 1, colors: LIGHT },
   outputs: [{ name: "a", label: "Studio Monitors", selected: true }, { name: "b", label: "Headphones", selected: false }],
   apps: [{ id: 1, name: "Music", volume: 0.8, mute: false }, { id: 2, name: "Browser", volume: 0.45, mute: false }],

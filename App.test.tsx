@@ -549,3 +549,100 @@ test("a drag ends when another preset opens", async () => {
   await app.wait(400);
   expect(sent.length > 0 && sent.every((command) => command.opened === 3)).toBe(true);
 });
+
+test("a narrow window keeps the presets in a drawer and the actions in a menu", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Demo.tsx", { width: 780, height: 740, platform: "windows", modules: presets(sent) });
+  await app.waitFor("Late Night");
+  expect(app.shows("Desk Speakers")).toBe(false);
+  expect(app.shows("REVERT")).toBe(false);
+  await app.press("label:Preset actions");
+  await app.press("Revert");
+  await app.waitUntil(() => sent.length === 1);
+  expect(sent[0].cmd).toBe("revert");
+  await app.press("label:Show presets sidebar");
+  await app.press("Desk Speakers");
+  await app.waitUntil(() => sent.length === 2);
+  expect(sent[1].cmd).toBe("select");
+  await app.waitUntil(() => !app.shows("Desk Speakers"));
+});
+
+test("a drawer closes as the window grows and stays closed", async () => {
+  const app = await open("./test/Demo.tsx", { width: 780, height: 740, platform: "windows", modules: presets([]) });
+  await app.press("label:Show presets sidebar");
+  await app.waitFor("Desk Speakers");
+  await app.setViewport(1360, 820);
+  await app.waitFor("label:Hide presets sidebar");
+  await app.setViewport(780, 740);
+  await app.wait(500);
+  expect(app.shows("Desk Speakers")).toBe(false);
+});
+
+test("hiding the sidebar is kept as a setting", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Demo.tsx", { ...wide, modules: presets(sent) });
+  await app.hover("Presets");
+  await app.press("label:Hide presets sidebar");
+  await app.waitUntil(() => sent.length === 1);
+  expect(sent[0]).toEqual({ cmd: "settings", set: { sidebar_pinned: false } });
+});
+
+test("the actions on the preset move in and out of the menu as the window is resized", async () => {
+  const app = await open("./test/Demo.tsx", { ...wide, modules: presets([]) });
+  await app.waitFor("REVERT");
+  await app.setViewport(780, 740);
+  await app.waitFor("label:Preset actions");
+  expect(app.shows("REVERT")).toBe(false);
+  await app.setViewport(1360, 820);
+  await app.waitFor("REVERT");
+  expect(app.shows("label:Preset actions")).toBe(false);
+});
+
+test("the drawer slides, or comes and goes at once with the animation off", async () => {
+  for (const [entry, slides] of [["./test/Demo.tsx", true], ["./test/Still.tsx", false]] as const) {
+    const app = await open(entry, { width: 780, height: 740, platform: "windows", clock: {}, modules: presets([]) });
+    app.clock!.pause();
+    await app.press("label:Show presets sidebar");
+    await app.clock!.runFor(400);
+    expect(app.shows("Desk Speakers")).toBe(true);
+    await app.press("label:Close presets drawer");
+    await app.clock!.runFor(32);
+    expect(app.shows("Desk Speakers")).toBe(slides);
+    await app.clock!.runFor(400);
+    expect(app.shows("Desk Speakers")).toBe(false);
+  }
+});
+
+test("the sidebar gives way at once when the window is resized", async () => {
+  const app = await open("./test/Demo.tsx", { ...wide, clock: {}, modules: presets([]) });
+  await app.waitFor("Desk Speakers");
+  app.clock!.pause();
+  await app.setViewport(780, 740);
+  await app.clock!.runFor(32);
+  expect(app.shows("Desk Speakers")).toBe(false);
+  await app.press("label:Show presets sidebar");
+  await app.clock!.runFor(400);
+  await app.setViewport(1360, 820);
+  await app.clock!.runFor(32);
+  expect(app.shows("label:Close presets drawer")).toBe(false);
+  expect(app.shows("label:Hide presets sidebar")).toBe(true);
+});
+
+test("a sidebar hidden by something else goes at once", async () => {
+  const app = await open("./test/Unpin.tsx", { ...wide, clock: {}, modules: presets([]) });
+  app.clock!.pause();
+  while (!app.shows("hidden")) await app.clock!.runFor(16);
+  await app.clock!.runFor(32);
+  expect(app.shows("Desk Speakers")).toBe(false);
+});
+
+test("the button slides the docked sidebar away", async () => {
+  const app = await open("./test/Taken.tsx", { ...wide, clock: {}, modules: presets([]) });
+  await app.hover("Presets");
+  app.clock!.pause();
+  await app.press("label:Hide presets sidebar");
+  await app.clock!.runFor(32);
+  expect(app.shows("Desk Speakers")).toBe(true);
+  await app.clock!.runFor(300);
+  expect(app.shows("Desk Speakers")).toBe(false);
+});

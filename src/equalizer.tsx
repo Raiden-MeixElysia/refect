@@ -1,16 +1,20 @@
-import { computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
+import { computed, effect, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
 import { BypassToggle } from "ely/audio";
-import { DropdownMenu, Fader, Icon, Knob, VolumeControl } from "ely/ui";
+import { DropdownMenu, Fader, Icon, IconButton, Knob, VolumeControl } from "ely/ui";
 import { copy, KINDS } from "./copy";
 import { Curve } from "./curve";
 import { hertz, shortHertz, signed } from "./format";
 import { Library } from "./library";
 import { CheckItem, Dropdown } from "./menu";
 import { advanced, endNaming, Naming, PresetActions, Sidebar } from "./presets";
-import { appKey, editBand, failed, refused, setApp, setAutoOutput, setBypass, setOutput, setPreamp, settled, status } from "./session";
+import { appKey, editBand, failed, refused, setApp, setAutoOutput, setBypass, setLook, setOutput, setPreamp, settled, status } from "./session";
 import type { App, Band, Output, Status } from "./session";
 import { Settings } from "./settings";
+import { Docked, Drawer, narrow, SIDEBAR, slideNext } from "./slide";
 
+/** The least room, in points, that the faders and the dials fit in side by side, and the curve and the apps. */
+const ONE_ROW = 880;
+const BESIDE = 640;
 const GAIN = 24;
 const LOG_LOW = Math.log10(20);
 const LOG_HIGH = Math.log10(20000);
@@ -48,22 +52,36 @@ function OutputMenu(props: { status: Status }) {
   );
 }
 
-function Header(props: { status: Status }) {
+function Header(props: { status: Status; narrow: boolean; onSidebar: (() => void) | null }) {
   const creating = computed(() => props.status.creating);
-  return (
-    <View class="group h-24 flex-row items-start gap-9">
-      {creating() ? (
-        <Naming status={props.status} />
-      ) : (
-        <View class="flex-1 gap-3">
-          <Text class="text-4xl leading-[48px] font-bold text-foreground truncate">{props.status.preset.name}</Text>
-          <PresetActions status={props.status} />
-        </View>
-      )}
-      <OutputMenu status={props.status} />
-      <View class="w-56">
+  const playing = () => (
+    <View class={props.narrow ? "flex-row items-center justify-between gap-6" : "flex-row items-start gap-9"}>
+      <View class={props.narrow ? "-ml-3 shrink" : ""}>
+        <OutputMenu status={props.status} />
+      </View>
+      <View class={props.narrow ? "w-40 shrink-0" : "w-56"}>
         <BypassToggle name="Refect" checked={!props.status.bypass} onChange={(e) => setBypass(!e.active)} />
       </View>
+    </View>
+  );
+  return (
+    <View class={props.narrow ? "group gap-6" : "group min-h-24 flex-row items-start gap-9"}>
+      <View class={props.narrow ? "flex-row items-start gap-3" : "flex-1 flex-row items-start gap-3"}>
+        {props.onSidebar && (
+          <View class="h-12 justify-center">
+            <IconButton glyph="menu" label={copy.showSidebar} variant="quiet" size="small" onPress={props.onSidebar} />
+          </View>
+        )}
+        {creating() ? (
+          <Naming status={props.status} />
+        ) : (
+          <View class={props.narrow ? "flex-1 flex-row gap-3" : "flex-1 gap-3"}>
+            <Text class={`text-4xl leading-[48px] font-bold text-foreground truncate ${props.narrow ? "flex-1" : ""}`}>{props.status.preset.name}</Text>
+            <PresetActions status={props.status} narrow={props.narrow} />
+          </View>
+        )}
+      </View>
+      {playing()}
     </View>
   );
 }
@@ -111,16 +129,16 @@ function AppVolume(props: { app: App }) {
   );
 }
 
-function Apps(props: { status: Status }) {
+function Apps(props: { status: Status; beside: boolean }) {
   const ids = computed(() => props.status.apps.map((app) => app.id).join());
   const shown = (id: number) => untracked(() => props.status.apps.find((app) => app.id === id)!);
   return (
-    <View class="w-56 gap-6">
+    <View class={props.beside ? "w-56 gap-6" : "gap-6"}>
       <Text class="text-lg font-semibold text-foreground">{copy.apps}</Text>
       {ids() === "" ? (
         <Text class="text-sm text-muted-foreground">{copy.appsEmpty}</Text>
       ) : (
-        <Scroll class="flex-1">
+        <Scroll class={props.beside ? "flex-1" : ""}>
           <View class="gap-6">
             {ids().split(",").map(Number).map((id) => {
               const app = computed<App>((last) => props.status.apps.find((a) => a.id === id) ?? last ?? shown(id));
@@ -155,14 +173,15 @@ function BandFader(props: { band: Band; selected: boolean; onSelect: () => void 
   );
 }
 
-function Controls(props: { status: Status; selected: number; onSelect: (index: number) => void }) {
+function Controls(props: { status: Status; oneRow: boolean; selected: number; onSelect: (index: number) => void }) {
   const bands = () => props.status.preset.bands;
   const band = () => bands()[props.selected - 1];
   const count = computed(() => bands().length);
+  const preamp = () => <Dial label={copy.preamp} value={props.status.preset.preamp} min={-GAIN} max={GAIN} step={0.1} shown={signed(props.status.preset.preamp)} onChange={setPreamp} />;
   return (
-    <View class="flex-row items-end justify-between gap-9">
-      <Dial label={copy.preamp} value={props.status.preset.preamp} min={-GAIN} max={GAIN} step={0.1} shown={signed(props.status.preset.preamp)} onChange={setPreamp} />
-      <View class="flex-1 flex-row justify-between">
+    <View class={props.oneRow ? "flex-row items-end justify-between gap-9" : "gap-9"}>
+      {props.oneRow && preamp()}
+      <View class={props.oneRow ? "flex-1 flex-row justify-between" : "flex-row justify-between"}>
         {Array.from({ length: count() }, (_, i) => (
           <BandFader band={bands()[i]} selected={props.selected === i + 1} onSelect={() => props.onSelect(i + 1)} />
         ))}
@@ -177,7 +196,8 @@ function Controls(props: { status: Status; selected: number; onSelect: (index: n
           value={KINDS.findIndex((kind) => kind.key === band().kind_key)}
           onChange={(e) => editBand(props.selected, { kind: KINDS[e.index].key })}
         />
-        <View class="flex-row gap-6">
+        <View class={props.oneRow ? "flex-row gap-6" : "flex-row justify-between"}>
+          {!props.oneRow && preamp()}
           <Dial label={copy.frequency} value={Math.log10(band().freq)} min={LOG_LOW} max={LOG_HIGH} step={0} shown={hertz(band().freq)} onChange={(v) => editBand(props.selected, { freq: Math.round(10 ** v) })} />
           <Dial label={copy.gain} value={band().gain} min={-GAIN} max={GAIN} step={0.1} shown={signed(band().gain)} onChange={(gain) => editBand(props.selected, { gain })} />
           <Dial label={copy.q} value={Math.log10(band().q)} min={-1} max={Math.log10(20)} step={0} shown={band().q.toFixed(2)} onChange={(v) => editBand(props.selected, { q: Math.round(10 ** v * 100) / 100 })} />
@@ -195,7 +215,26 @@ function Problems(props: { text: string }) {
 export function EqualizerScreen() {
   const selected = signal(1);
   const page = signal<"equalizer" | "library" | "settings">("equalizer");
-  const home = () => page.set("equalizer");
+  const drawer = signal(false);
+  const show = (next: "equalizer" | "library" | "settings") => {
+    drawer.set(false);
+    page.set(next);
+  };
+  const home = () => show("equalizer");
+  const docked = computed(() => !narrow() && status()?.look.sidebar_pinned === true);
+  const room = computed(() => windowSize().width - (docked() ? SIDEBAR : 0) - (narrow() ? 64 : 96));
+  const oneRow = computed(() => room() >= ONE_ROW);
+  const beside = computed(() => room() >= BESIDE);
+  const pin = (sidebar_pinned: boolean) => {
+    slideNext();
+    setLook({ sidebar_pinned });
+  };
+  effect(() => {
+    if (!narrow()) queueMicrotask(() => drawer.set(false));
+  });
+  const sidebar = (drawn: boolean) => (
+    <Sidebar status={now()} drawn={drawn} onBrowse={() => show("library")} onSettings={() => show("settings")} onOpen={home} onHide={() => (drawn ? drawer.set(false) : pin(false))} />
+  );
   const creating = computed(() => status()?.creating === true);
   /** A new preset is only named and given a start until the user asks for its bands. */
   const plain = computed(() => creating() && !advanced());
@@ -209,23 +248,28 @@ export function EqualizerScreen() {
     <View class="flex-1">
       {ready() ? (
         <View class="flex-1 flex-row">
-          <Sidebar status={now()} onBrowse={() => page.set("library")} onSettings={() => page.set("settings")} onOpen={home} />
-          <View class="flex-1 p-12 gap-12">
+          {narrow() ? (
+            <Drawer open={drawer()} onClose={() => drawer.set(false)}>{() => sidebar(true)}</Drawer>
+          ) : (
+            <Docked open={docked()}>{() => sidebar(false)}</Docked>
+          )}
+          <View class={narrow() ? "flex-1 p-8 gap-9" : `flex-1 p-12 gap-12 ${docked() ? "ml-72" : ""}`}>
             {page() === "library" ? (
               <Library status={now()} onBack={home} />
             ) : page() === "settings" ? (
               <Settings status={now()} onBack={home} />
             ) : (
-              <View class="flex-1 gap-12">
-                <Header status={now()} />
+              <Scroll class={problems() !== "" ? "flex-1" : narrow() ? "flex-1 -mb-8" : "flex-1 -mb-12"} contentClass={`grow ${oneRow() ? "gap-12" : "gap-9"} ${narrow() ? "pb-8" : "pb-12"}`}>
+                <Header status={now()} narrow={narrow()} onSidebar={docked() ? null : () => (untracked(narrow) ? drawer.set(true) : pin(true))} />
                 {!plain() && (
-                  <View class="flex-1 flex-row gap-12">
+                  <View class={beside() ? "flex-1 min-h-[200px] flex-row gap-12" : "flex-1 min-h-[200px]"}>
                     <Curve selected={selected()} onSelect={(index) => selected.set(index)} />
-                    <Apps status={now()} />
+                    {beside() && <Apps status={now()} beside />}
                   </View>
                 )}
-                {!plain() && <Controls status={now()} selected={selected()} onSelect={(index) => selected.set(index)} />}
-              </View>
+                {!plain() && <Controls status={now()} oneRow={oneRow()} selected={selected()} onSelect={(index) => selected.set(index)} />}
+                {!plain() && !beside() && <Apps status={now()} beside={false} />}
+              </Scroll>
             )}
             {problems() !== "" && <Problems text={problems()} />}
           </View>

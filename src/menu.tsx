@@ -154,6 +154,16 @@ export function CheckItem(props: { label: string; checked: boolean; count?: numb
   );
 }
 
+export function ActionItem(props: { label: string; onSelect: () => void }) {
+  return (
+    <MenuItem class={ITEM} accessibilityLabel={props.label} onSelect={props.onSelect}>
+      <View class={ROW}>
+        <Text class="flex-1 text-sm text-foreground truncate">{props.label}</Text>
+      </View>
+    </MenuItem>
+  );
+}
+
 /** A menu in the window's look. */
 export function Dropdown(props: { trigger: JSX.Element; align?: "start" | "end"; onOpenChange?: (open: boolean) => void; children: JSX.Element } & Pick<ViewProps, "onMouseMove" | "onMouseEnter" | "onMouseLeave">) {
   return (

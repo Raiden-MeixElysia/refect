@@ -231,6 +231,7 @@ export function EqualizerScreen() {
   const oneRow = computed(() => room() >= ONE_ROW);
   const beside = computed(() => room() >= BESIDE);
   const pin = (sidebar_pinned: boolean) => {
+    if (untracked(status)!.look.sidebar_pinned === sidebar_pinned) return;
     slideNext();
     setLook({ sidebar_pinned });
   };

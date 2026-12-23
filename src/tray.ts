@@ -16,7 +16,8 @@ export function tooltip(name: string | undefined, bypass: boolean, version: stri
     const now = name === undefined ? "Refect" : bypass ? copy.trayTipBypassed(shown) : copy.trayTip(shown);
     return version === undefined ? now : copy.trayTipUpdate(now, version);
   };
-  const letters = [...(name ?? "")];
+  // One unit more than fits tells that the name was longer.
+  const letters = [...(name ?? "").slice(0, TIP + 1)];
   if (tip(letters.join("")).length <= TIP) return tip(letters.join(""));
   while (letters.length && tip(`${letters.join("")}…`).length > TIP) letters.pop();
   return tip(`${letters.join("")}…`);

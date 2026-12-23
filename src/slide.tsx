@@ -18,19 +18,19 @@ function slide(open: () => boolean, asked: () => boolean) {
   const there = signal(untracked(open));
   let live = true;
   cleanup(() => (live = false));
+  const settle = () => live && there.set(untracked(open));
+  const jump = () => {
+    at.set(untracked(open) ? 1 : 0);
+    queueMicrotask(settle);
+  };
   effect(() => {
     const to = open() ? 1 : 0;
-    const settle = () => live && there.set(untracked(open));
     if (to) queueMicrotask(settle);
     const glides = moves();
-    if (asked() && glides) {
-      at.timing(to, { duration: GLIDE }).then(({ finished }) => finished && settle());
-    } else {
-      at.set(to);
-      queueMicrotask(settle);
-    }
+    if (asked() && glides) at.timing(to, { duration: GLIDE }).then(({ finished }) => finished && settle());
+    else jump();
   });
-  return { there, offset: at.mul(SIDEBAR).sub(SIDEBAR), at };
+  return { there, offset: at.mul(SIDEBAR).sub(SIDEBAR), at, jump };
 }
 
 let pinning = false;
@@ -48,7 +48,12 @@ export function Docked(props: { open: boolean; children: () => JSX.Element }) {
     pinning = false;
     return now;
   };
-  const { there, offset } = slide(() => props.open, asked);
+  const { there, offset, jump } = slide(() => props.open, asked);
+  // The page beside it takes its place at once then.
+  effect(() => {
+    windowSize();
+    jump();
+  });
   return (
     <View class="absolute inset-y-0 left-0" style={{ transform: [{ translateX: offset }] }}>
       {there() && props.children()}

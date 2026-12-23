@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
-import { headsFor } from "./src/menu";
+import type { MouseEvent, ViewRef } from "nsh";
+import { headsFor, safeTriangle } from "./src/menu";
 import { tooltip } from "./src/tray";
 
 test("the window waits for the session", async () => {
@@ -505,6 +506,44 @@ test("the safe triangle runs from the pointer to the ends of the submenu's neare
   expect(headsFor({ x: 380, y: 20 }, { x: 340, y: 40 }, right)).toBe(true);
 });
 
+/** A menu whose first submenu is open right of the pointer at (20, 38), and the pointer's moves. */
+async function besideSubmenu() {
+  const aim = safeTriangle();
+  const to = (x: number, y: number) => aim.move({ pagePosition: { x, y } } as MouseEvent);
+  await aim.place("show", { measure: async () => ({ pagePosition: { x: 200, y: 0 }, bounds: { size: { width: 100, height: 160 } } }) } as unknown as ViewRef);
+  to(20, 36);
+  to(20, 38);
+  aim.ask("show", true, "hover");
+  return { aim, to };
+}
+
+test("a short move toward a submenu holds the item it crosses until the pointer rests", async () => {
+  const { aim, to } = await besideSubmenu();
+  to(24, 40);
+  aim.ask("sort", true, "hover");
+  expect(aim.open()).toBe("show");
+  await new Promise((done) => setTimeout(done, 400));
+  expect(aim.open()).toBe("sort");
+});
+
+test("a short move out of the safe triangle opens the item under the pointer at once", async () => {
+  const { aim, to } = await besideSubmenu();
+  to(24.5, 40);
+  aim.ask("sort", true, "hover");
+  expect(aim.open()).toBe("show");
+  to(21, 41);
+  expect(aim.open()).toBe("sort");
+});
+
+test("a tremble on the way to a submenu does not switch", async () => {
+  const { aim, to } = await besideSubmenu();
+  to(40, 44);
+  aim.ask("sort", true, "hover");
+  to(40, 45);
+  to(39, 45);
+  expect(aim.open()).toBe("show");
+});
+
 test("a submenu stays open while the pointer crosses another item toward it", async () => {
   const sent: Command[] = [];
   const app = await open("./test/Demo.tsx", { ...wide, clock: {}, modules: presets(sent) });
@@ -698,8 +737,24 @@ test("a scrolled list previews the preset under the pointer", async () => {
   const last = Array.from({ length: 80 }, (_, i) => `Preset ${i}`).filter((name) => app.shows(name)).at(-3)!;
   expect(last === "Preset 2").toBe(false);
   await app.hover(last);
+  await app.waitUntil(() => sent.at(-1)!.name === last);
+});
+
+test("a list scrolled a little under a still pointer previews the row that came there", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/LongLate.tsx", { ...wide, modules: { "refect-native": { "Session.ask": async (line: string) => {
+    sent.push(JSON.parse(line));
+    return JSON.stringify({ ok: true, data: { bands: [] } });
+  } } } });
+  await app.hover("Preset 2");
+  await app.waitUntil(() => sent.length === 1);
+  await app.wheel("Preset 2", { x: 0, y: 48 });
   await app.waitUntil(() => sent.length === 2);
-  expect(sent.map((command) => command.name)).toEqual(["Preset 2", last]);
+  expect(app.shows("Preset 2")).toBe(true);
+  expect(sent.map((command) => command.name)).toEqual(["Preset 2", "Preset 3"]);
+  await app.waitFor("previewing");
+  await app.hover("32 Hz");
+  await app.waitUntil(() => !app.shows("previewing"));
 });
 
 test("a drag ends when another preset opens", async () => {
@@ -807,6 +862,32 @@ test("the button slides the docked sidebar away", async () => {
   expect(app.shows("Desk Speakers")).toBe(false);
 });
 
+test("a resize ends the slide of the docked sidebar", async () => {
+  const app = await open("./test/Taken.tsx", { ...wide, clock: {}, modules: presets([]) });
+  await app.hover("Presets");
+  app.clock!.pause();
+  await app.press("label:Hide presets sidebar");
+  await app.clock!.runFor(32);
+  await app.setViewport(1300, 820);
+  await app.clock!.runFor(32);
+  expect(app.shows("Desk Speakers")).toBe(false);
+});
+
+test("hiding a sidebar that is on its way out asks for nothing", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Taken.tsx", { ...wide, clock: {}, modules: presets(sent) });
+  await app.waitFor("Desk Speakers");
+  await app.keyboard.press("tab");
+  await app.keyboard.press("tab");
+  app.clock!.pause();
+  await app.keyboard.press("enter");
+  await app.clock!.runFor(80);
+  expect(sent.length).toBe(1);
+  await app.keyboard.press("enter");
+  await app.clock!.runFor(400);
+  expect(sent).toEqual([{ cmd: "settings", set: { sidebar_pinned: false } }]);
+});
+
 test("closing the window leaves Refect running until it is opened again", async () => {
   const app = await open("./test/Tray.tsx", { width: 1120, height: 740, platform: "linux" });
   await app.waitFor("Late Night");
@@ -892,6 +973,9 @@ test("a long preset name leaves the rest of the tray's tooltip readable", () => 
   expect(tip.endsWith("🎧… (bypassed) - Update 9.1.0 available")).toBe(true);
   expect(tooltip(name, true, undefined).endsWith("🎧… (bypassed)")).toBe(true);
   expect(tooltip("Late Night", false, undefined)).toBe("Refect: Late Night");
+  const asked = Date.now();
+  expect(tooltip("x".repeat(20_000), true, "9.1.0").length).toBe(127);
+  expect(Date.now() - asked < 200).toBe(true);
 });
 
 test("a failed restart keeps the update waiting", async () => {

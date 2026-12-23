@@ -1,4 +1,5 @@
 import { cleanup, computed, effect, List, Picker, signal, Text, untracked, View } from "nsh";
+import type { MouseEvent, ViewRef } from "nsh";
 import { pickSavePath } from "nsh/desktop";
 import { Button, Dialog, Icon, IconButton, TextField } from "ely/ui";
 import { copy } from "./copy";
@@ -143,6 +144,23 @@ export function Sidebar(props: { status: Status; drawn: boolean; onBrowse: () =>
   const leave = (key: string) => {
     if (untracked(pointed) === key) pointed.set(null);
   };
+  /** The rows drawn, and where the pointer is among them. */
+  const cells = new Map<ViewRef, () => string>();
+  let pointer: MouseEvent["pagePosition"] | null = null;
+  /** Takes the row that scrolled under the pointer: a pointer that rests hears nothing of it. */
+  const scrolled = async () => {
+    const at = pointer;
+    if (!at) return;
+    const boxes = await Promise.all([...cells].map(async ([view, key]) => ({ key, box: await view.measure() })));
+    if (at !== pointer) return;
+    const under = boxes.find(({ box }) => box && at.y >= box.pagePosition.y && at.y < box.pagePosition.y + box.bounds.size.height);
+    pointed.set(under ? untracked(under.key) : null);
+  };
+  /** The pointer left the list, whichever row it was last seen on. */
+  const left = () => {
+    pointer = null;
+    pointed.set(null);
+  };
   const audition = computed(() => {
     const row = (JSON.parse(rows()) as Row[]).find((row) => row.key === pointed());
     return row && "preset" in row && !row.preset.active ? JSON.stringify(row.preset) : null;
@@ -166,9 +184,10 @@ export function Sidebar(props: { status: Status; drawn: boolean; onBrowse: () =>
         </View>
       </View>
       <Search label={copy.searchPresets} value={query()} onChange={(wanted) => query.set(wanted)} />
-      <View class="flex-1">
+      <View class="flex-1" onMouseMove={(e) => (pointer = e.pagePosition)} onMouseLeave={left}>
         <List
           class="flex-1"
+          onScroll={() => void scrolled()}
           each={JSON.parse(rows()) as Row[]}
           keyExtractor={(row) => row.key}
           empty={<Text class="text-sm text-muted-foreground">{query() === "" ? copy.presetsEmpty : copy.noMatches}</Text>}
@@ -182,8 +201,12 @@ export function Sidebar(props: { status: Status; drawn: boolean; onBrowse: () =>
               cleanup(() => queueMicrotask(() => leave(was)));
             });
             const point = () => pointed.set(untracked(key));
+            const drawn = (view: ViewRef) => {
+              cells.set(view, key);
+              cleanup(() => cells.delete(view));
+            };
             return (
-              <View onMouseEnter={point} onMouseMove={point} onMouseLeave={() => leave(untracked(key))}>
+              <View ref={drawn} onMouseEnter={point} onMouseMove={point} onMouseLeave={() => leave(untracked(key))}>
                 {[JSON.parse(shown()) as Row].map((now) =>
                   "title" in now ? (
                     <Text class="pt-6 pb-3 text-xs text-muted-foreground">{now.title}</Text>

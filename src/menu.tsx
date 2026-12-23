@@ -36,11 +36,14 @@ export function headsFor(from: Point, at: Point, box: Box) {
 }
 
 /** Which submenu is open: the pointer may cross other items on its way into it. */
-function safeTriangle() {
+export function safeTriangle() {
   const open = signal<string | null>(null);
   /** Where each submenu shown since the menu opened is. */
   const boxes = new Map<string, Box>();
-  let from: Point | null = null;
+  let last: Point | null = null;
+  /** Where the pointer was a stride ago at least, or as the submenu opened, and the stride's end. */
+  let apex: Point | null = null;
+  let anchor: Point | null = null;
   let crossing = false;
   let movedAt = 0;
   let held: { key: string; change: () => void } | null = null;
@@ -63,6 +66,7 @@ function safeTriangle() {
   };
   const show = (key: string | null) => {
     crossing = false;
+    apex = anchor = last;
     open.set(key);
   };
   const stay = () => clearTimeout(leaving);
@@ -90,18 +94,16 @@ function safeTriangle() {
       drop();
       stay();
       boxes.clear();
-      from = null;
+      last = null;
       show(null);
     },
     move({ pagePosition: at }: MouseEvent) {
       movedAt = Date.now();
-      if (from && Math.hypot(at.x - from.x, at.y - from.y) < STRIDE) {
-        if (held) hold(held);
-        return;
-      }
+      last = at;
+      if (!anchor) apex = anchor = at;
+      else if (Math.hypot(at.x - anchor.x, at.y - anchor.y) >= STRIDE) [apex, anchor] = [anchor, at];
       const box = boxes.get(untracked(open) ?? "");
-      crossing = from !== null && box !== undefined && headsFor(from, at, box);
-      from = at;
+      crossing = apex !== null && box !== undefined && headsFor(apex, at, box);
       if (!held) return;
       if (crossing) hold(held);
       else carryOut();

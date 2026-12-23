@@ -229,8 +229,8 @@ impl State {
         self.dropped.push(format!("Discarded unsaved edits for {name} because its preset file is missing or was replaced."));
     }
 
-    /// Keeps the edits of what is left for another preset, or says that they go because their file is gone.
-    fn leave(&mut self) {
+    /// Keeps the edits of what is left for another preset, or says that they go because their file is gone and `saved` lacks them.
+    fn leave(&mut self, saved: Option<&Preset>) {
         let (gone, preset) = match self.origin.take() {
             // The new preset is given up; what was open before it goes too.
             Some(o) => (o.gone, o.preset),
@@ -239,7 +239,8 @@ impl State {
                 (self.gone.take(), self.preset.clone())
             }
         };
-        if gone.is_some_and(|saved| self.differs(&saved, &preset)) {
+        let edited = |from: &Preset| self.differs(from, &preset);
+        if gone.as_ref().is_some_and(edited) && saved.is_none_or(edited) {
             self.lose(&preset.name);
         }
     }
@@ -257,7 +258,7 @@ impl State {
         if i >= self.entries.len() {
             return;
         }
-        self.leave();
+        self.leave(None);
         let draft = self.drafts.remove(&self.key(i));
         self.open_preset(Some(i), draft.unwrap_or_else(|| self.entries[i].preset.clone()));
     }
@@ -517,7 +518,7 @@ impl State {
         let path = free_file(&self.dir.join("presets"), &name).map_err(failed)?;
         let preset = normalize(Preset { name, ..preset.clone() });
         write_preset(&path, &preset, Some(id)).map_err(failed)?;
-        self.entries.push(Entry { group: Group::Saved, preset, path: Some(path), catalog_id: Some(id.into()) });
+        self.list(Entry { group: Group::Saved, preset, path: Some(path), catalog_id: Some(id.into()) });
         // `errors` keeps why the folder could not be read.
         let _ = self.reread();
         Ok(())
@@ -581,25 +582,39 @@ impl State {
         self.open_saved(saved)
     }
 
+    /// Lists a preset just written where the folder has its file, as links open the first of a name.
+    fn list(&mut self, saved: Entry) {
+        let mut listed = self.entries.clone();
+        match listed.iter().position(|e| e.path >= saved.path) {
+            Some(i) if listed[i].path == saved.path => listed[i] = saved,
+            Some(i) => listed.insert(i, saved),
+            None => listed.push(saved),
+        }
+        self.relist(listed);
+    }
+
     /// Opens the preset just written to its file, which need not be readable again for that.
     fn open_saved(&mut self, saved: Entry) -> Result<(), String> {
         let path = saved.path.clone().ok_or("a saved preset has a file")?;
         let key = Key::of(&saved);
         let another = self.current.map(|i| self.key(i)).as_ref() != Some(&key);
-        // A preset whose file was gone has just been saved, so nothing of it is lost.
-        if another && (self.current.is_some() || self.origin.is_some()) {
-            self.leave();
-        }
         // Saving under a preset's name replaces it, and with it its edits.
         let replaced = |key: &Key| matches!(key, Key::Saved { path: file, name, .. } if *file == path && name.eq_ignore_ascii_case(&saved.preset.name));
-        self.drafts.retain(|key, _| !replaced(key));
-        match self.entries.iter().position(|e| e.path.as_ref() == Some(&path)) {
-            Some(i) => self.entries[i] = saved,
-            None => self.entries.push(saved),
-        }
+        let (replaced, kept): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut self.drafts).into_iter().partition(|(key, _)| replaced(key));
+        self.drafts = kept;
         // `errors` keeps why the folder could not be read.
-        let _ = self.reread();
-        let i = self.position(&key).ok_or("Saved preset was not found after rescanning.")?;
+        if self.reread().is_err() {
+            self.list(saved);
+        }
+        let Some(i) = self.position(&key) else {
+            self.drafts.extend(replaced);
+            self.relist(self.entries.clone());
+            return Err("Saved preset was not found after rescanning.".into());
+        };
+        if another {
+            let saved = self.entries[i].preset.clone();
+            self.leave(Some(&saved));
+        }
         self.opened += u64::from(another);
         self.set_preset(Some(i), self.entries[i].preset.clone());
         Ok(())
@@ -651,7 +666,7 @@ impl State {
         match self.linked(output)? {
             Some(Linked::Entry(i)) => self.select(i),
             Some(Linked::Flat) => {
-                self.leave();
+                self.leave(None);
                 self.open_flat();
             }
             None => {}
@@ -724,4 +739,73 @@ fn active_kinds(preset: &Preset) -> [BandKind; BANDS] {
         None | Some(BandKind::Off) => BandKind::Peaking,
         Some(kind) => kind,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_preset_whose_file_was_replaced_at_once_can_still_be_cancelled() {
+        let dir = std::env::temp_dir().join(format!("refect-state-{}-replaced", std::process::id()));
+        let mut s = State::open(dir.clone());
+        s.save_as("Desk").unwrap();
+        s.edit_band(0, |b| b.gain = 3.0);
+        s.start_new();
+        let preset = Preset { name: "Mine".into(), ..s.preset.clone() };
+        let path = save_preset_in(&dir.join("presets"), &Preset { name: "Other".into(), ..preset.clone() }).unwrap();
+        let opened = s.opened;
+        let saved = Entry { group: Group::Saved, preset, path: Some(path), catalog_id: None };
+        assert_eq!(s.open_saved(saved).unwrap_err(), "Saved preset was not found after rescanning.");
+        assert!(s.is_creating() && s.opened == opened);
+        s.cancel_new();
+        assert_eq!((s.entries[s.current.unwrap()].preset.name.as_str(), s.preset.bands[0].gain), ("Desk", 3.0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn saving_in_a_folder_that_cannot_be_listed_keeps_the_order_links_depend_on() {
+        let dir = std::env::temp_dir().join(format!("refect-state-{}-order", std::process::id()));
+        let folder = dir.join("presets");
+        let mut s = State::open(dir.clone());
+        s.save_as("Desk").unwrap();
+        std::fs::copy(folder.join("desk.json"), folder.join("twin.json")).unwrap();
+        s.reread().unwrap();
+        s.set_autoload("speaker", Some("Desk")).unwrap();
+        // A file in place of the folder cannot be listed.
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::write(&folder, "").unwrap();
+        let saved = s.entries[s.current.unwrap()].clone();
+        for file in ["desk.json", "early.json"] {
+            let entry = Entry { path: Some(folder.join(file)), ..saved.clone() };
+            s.open_saved(entry).unwrap();
+            assert!(s.errors().any(|e| e.starts_with("Could not read presets folder ")));
+        }
+        let files: Vec<_> = s.entries.iter().filter_map(Entry::file).collect();
+        assert_eq!(files, ["desk.json", "early.json", "twin.json"]);
+        s.select(0);
+        s.set_output("speaker").unwrap();
+        assert_eq!(s.entries[s.current.unwrap()].file(), Some("desk.json"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_preset_put_back_right_after_it_was_replaced_keeps_its_edits() {
+        for creating in [true, false] {
+            let dir = std::env::temp_dir().join(format!("refect-state-{}-back-{creating}", std::process::id()));
+            let mut s = State::open(dir.clone());
+            s.save_as("Desk").unwrap();
+            let path = s.entries[s.current.unwrap()].path.clone();
+            s.edit_band(0, |b| b.gain = 3.0);
+            if !creating { s.select(0) }
+            s.start_new();
+            // The file still holds `Desk`, as if someone had restored it.
+            let preset = Preset { name: "desk".into(), ..s.preset.clone() };
+            s.open_saved(Entry { group: Group::Saved, preset, path, catalog_id: None }).unwrap_err();
+            s.cancel_new();
+            let desk = s.entries.iter().position(|e| e.preset.name == "Desk").unwrap();
+            assert_eq!((s.current == Some(desk), s.is_modified(desk), s.errors().count()), (creating, true, 0));
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
 }

@@ -447,6 +447,35 @@ fn leaving_an_unedited_preset_whose_file_is_gone_loses_nothing() {
 }
 
 #[test]
+fn a_copy_keeps_the_edits_of_a_preset_whose_file_is_gone() {
+    for (tag, changed, lost) in [("same", false, 0), ("changed", true, 1)] {
+        let dir = folder(&format!("state-gone-copy-{tag}"));
+        let mut s = State::open(dir.clone());
+        s.save_as("Desk").unwrap();
+        s.edit_band(0, |b| b.gain = 3.0);
+        std::fs::remove_file(dir.join("presets").join("desk.json")).unwrap();
+        s.reread().unwrap();
+        s.start_copy();
+        if changed { s.edit_band(0, |b| b.gain = 5.0) }
+        s.save_as("Mine").unwrap();
+        assert_eq!(s.errors().count(), lost);
+    }
+}
+
+#[test]
+fn a_copy_that_takes_the_file_of_its_deleted_preset_loses_nothing() {
+    let dir = folder("state-copy-same-file");
+    let mut s = State::open(dir.clone());
+    s.save_as("Desk").unwrap();
+    s.edit_band(0, |b| b.gain = 3.0);
+    s.start_copy();
+    std::fs::remove_file(dir.join("presets").join("desk.json")).unwrap();
+    s.save_as("Desk!").unwrap();
+    assert_eq!(s.entries()[s.current().unwrap()].file(), Some("desk.json"));
+    assert_eq!((s.preset().bands[0].gain, s.errors().count()), (3.0, 0));
+}
+
+#[test]
 fn cancelling_a_new_preset_still_reports_later_that_the_one_before_it_was_lost() {
     let dir = folder("state-gone-cancel");
     let mut s = State::open(dir.clone());

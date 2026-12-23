@@ -209,6 +209,8 @@ pub(crate) fn read_saved(path: &Path) -> std::io::Result<Result<(Preset, Option<
 
 fn parse_saved(path: &Path, text: &str) -> Result<(Preset, Option<String>), String> {
     let stem = path.file_stem().and_then(|stem| stem.to_str()).ok_or("the file name is not UTF-8")?;
+    // `parse_any` skips this space too, which JSON itself may not allow.
+    let text = text.trim_start();
     let preset = parse_any(text, stem).map(normalize)?;
     // Other formats a user copied here carry no id.
     let id = match serde_json::from_str::<Value>(text).ok().and_then(|mut saved| saved.get_mut("catalog_id").map(Value::take)) {

@@ -346,13 +346,19 @@ impl Session {
     }
 
     fn check_engine(&mut self) -> bool {
-        let status = self.audio.as_ref().map(|audio| audio.engine.status());
+        self.note_engine(self.audio.as_ref().map(|audio| audio.engine.status()))
+    }
+
+    fn note_engine(&mut self, status: Option<Status>) -> bool {
         if status == self.status {
             return false;
         }
         self.report("engine", status.as_ref().and_then(|s| s.error.clone()));
-        // An output that refused before may work with the engine as it is now.
-        self.failed = None;
+        let health = |status: &Option<Status>| status.as_ref().map(|s| (s.state, s.error.clone()));
+        if health(&status) != health(&self.status) {
+            // An output that refused before may work with the engine as it is now.
+            self.failed = None;
+        }
         self.status = status;
         true
     }
@@ -685,6 +691,24 @@ mod tests {
         assert_eq!(s.output(), "hdmi");
         s.look(Instant::now(), seen("speaker", Some("hdmi")));
         assert_eq!(s.output(), "speaker");
+    }
+
+    #[test]
+    fn a_refused_output_is_tried_again_after_the_engine_restarts_but_not_after_a_dropout() {
+        let mut s = session("dropout");
+        let running = |underruns| Some(Status { state: 1, error: None, underruns });
+        s.note_engine(running(0));
+        s.look(Instant::now(), seen("speaker", Some("speaker")));
+        s.snapshot = seen("hdmi", Some("speaker")).unwrap();
+        let outputs = ["speaker", "hdmi", "usb"].map(String::from).to_vec();
+        s.followed(("hdmi".into(), "hdmi".into(), false, outputs), Err("Could not switch output: busy".into()));
+        let mut snapshot = seen("hdmi", Some("speaker")).unwrap();
+        for (status, output) in [(running(1), "speaker"), (Some(Status { state: 0, error: None, underruns: 0 }), "hdmi")] {
+            s.note_engine(status);
+            snapshot.outputs[2].running = !snapshot.outputs[2].running;
+            s.look(Instant::now(), Ok(snapshot.clone()));
+            assert_eq!(s.output(), output);
+        }
     }
 
     #[test]

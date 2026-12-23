@@ -27,6 +27,19 @@ fn saving_the_same_name_overwrites_one_file_that_loads_back() {
 }
 
 #[test]
+fn space_before_a_preset_does_not_hide_its_catalog_id() {
+    let dir = folder("library-space");
+    let preset = Preset { name: "Desk".into(), preamp: 0.0, bands: vec![Band::new(90.0, 4.5, 0.8, BandKind::Peaking)] };
+    let path = save_preset_in(&dir, &preset).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    value["catalog_id"] = "a".into();
+    std::fs::write(&path, format!("\u{a0}{value}")).unwrap();
+    let library = library_in(&dir).unwrap();
+    let saved = library.entries.iter().find(|e| e.group == Group::Saved).unwrap();
+    assert_eq!(saved.catalog_id.as_deref(), Some("a"));
+}
+
+#[test]
 fn a_broken_preset_is_reported_and_the_rest_load() {
     let dir = folder("library-mixed");
     std::fs::write(dir.join("01-own.json"), r#"{"name":"Desk","preamp":-2.0,"bands":[{"freq":80.0,"gain":3.0,"q":0.7,"kind":"LowShelf"}]}"#).unwrap();

@@ -29,10 +29,10 @@ pub(super) struct Adjusted {
     /// What macOS last gave the process; missing while it does not use audio.
     object: Option<AudioObjectID>,
     /// Why its audio object could not be read, and whether the last one is still known to be right.
-    unfound: Option<String>,
+    unfound: Vec<String>,
     sure: bool,
     /// Why its start could not be read, which tells whether it is still the same process.
-    unread: Option<String>,
+    unread: Vec<String>,
     /// What the audio thread multiplies the app by, as `f32` bits.
     gain: Arc<AtomicU32>,
 }
@@ -40,10 +40,10 @@ pub(super) struct Adjusted {
 impl Adjusted {
     /// Takes in the process's audio object; when that cannot be read, the last one stays unless it is known not to belong to the process.
     fn find<E: Display>(&mut self, found: Result<Option<AudioObjectID>, E>, belongs: impl FnOnce(AudioObjectID) -> Result<bool, E>) {
-        let failure = match found {
+        let causes = match found {
             Ok(object) => {
                 self.object = object;
-                None
+                Vec::new()
             }
             Err(e) => {
                 let checked = self.object.map(belongs);
@@ -51,24 +51,42 @@ impl Adjusted {
                     self.object = None;
                 }
                 self.sure = matches!(checked, Some(Ok(true)));
-                Some(e.to_string())
+                [Some(e), checked.and_then(Result::err)].into_iter().flatten().map(|e| e.to_string()).collect()
             }
         };
-        note(&mut self.unfound, failure, self.process);
+        note(&mut self.unfound, causes, self.process);
     }
 
     /// Why the app may play at its own volume.
-    fn doubt(&self) -> Option<&str> {
-        self.unread.as_deref().or(self.unfound.as_deref().filter(|_| !self.sure))
+    fn doubts(&self) -> impl Iterator<Item = &str> {
+        self.unread.iter().chain(self.unfound.iter().filter(|_| !self.sure)).map(String::as_str)
     }
 }
 
-/// Keeps why a process cannot be read, and prints it once.
-fn note(known: &mut Option<String>, failure: Option<String>, process: u32) {
-    if let Some(e) = failure.as_ref().filter(|e| known.as_ref() != Some(e)) {
-        eprintln!("refect: process {process} could not be read: {e}");
+/// Names the shown apps that may play at their own volume, and why; each name and cause once.
+fn uncertain(adjusted: &[Adjusted], apps: &[AppStream]) -> Option<String> {
+    let (mut names, mut causes) = (Vec::new(), Vec::new());
+    for app in adjusted {
+        // An app that has ended since is in no list.
+        let Some(shown) = apps.iter().find(|shown| shown.id == app.process) else { continue };
+        for cause in app.doubts() {
+            if !names.contains(&shown.name.as_str()) {
+                names.push(&shown.name);
+            }
+            if !causes.contains(&cause) {
+                causes.push(cause);
+            }
+        }
     }
-    *known = failure;
+    (!names.is_empty()).then(|| format!("App volume or mute may not apply to {}: {}.", names.join(", "), causes.join("; ")))
+}
+
+/// Keeps why a process cannot be read, and prints it once.
+fn note(known: &mut Vec<String>, causes: Vec<String>, process: u32) {
+    if !causes.is_empty() && *known != causes {
+        eprintln!("refect: process {process} could not be read: {}", causes.join("; "));
+    }
+    *known = causes;
 }
 
 /// An adjusted app as a route captures it.
@@ -99,7 +117,7 @@ impl Mix {
         self.adjusted.retain_mut(|app| {
             let started = started(app.process);
             let same = started.as_ref().map_or(true, |&started| started == Some(app.started));
-            note(&mut app.unread, started.err().map(|e| e.to_string()), app.process);
+            note(&mut app.unread, started.err().map(|e| e.to_string()).into_iter().collect(), app.process);
             same
         });
     }
@@ -238,16 +256,7 @@ pub fn snapshot() -> Result<Snapshot, String> {
 pub fn sync_snapshot() -> Result<Snapshot, String> {
     let mut snapshot = snapshot()?;
     let mix = mix();
-    let (mut names, mut causes) = (Vec::new(), Vec::new());
-    for app in &mix.adjusted {
-        // An app that has ended since is in no list.
-        if let (Some(cause), Some(shown)) = (app.doubt(), snapshot.apps.iter().find(|shown| shown.id == app.process)) {
-            names.push(shown.name.as_str());
-            causes.push(cause);
-        }
-    }
-    causes.dedup();
-    let uncertain = (!names.is_empty()).then(|| format!("App volume or mute may not apply to {}: {}.", names.join(", "), causes.join("; ")));
+    let uncertain = uncertain(&mix.adjusted, &snapshot.apps);
     let silenced = mix.silenced.then(|| "No system audio received. Check Refect's permission in System Settings under Privacy & Security.".into());
     let errors: Vec<String> = uncertain.into_iter().chain(silenced).collect();
     snapshot.route_error = (!errors.is_empty()).then(|| errors.join(" "));
@@ -266,11 +275,11 @@ fn adjust(process: u32, change: impl FnOnce(&mut Adjusted)) -> Result<(), String
     }
     let known = mix.adjusted.iter().position(|a| a.process == process);
     let at = known.unwrap_or_else(|| {
-        mix.adjusted.push(Adjusted { process, started, volume: 1.0, mute: false, object, unfound: None, sure: false, unread: None, gain: Arc::new(AtomicU32::new(1f32.to_bits())) });
+        mix.adjusted.push(Adjusted { process, started, volume: 1.0, mute: false, object, unfound: Vec::new(), sure: false, unread: Vec::new(), gain: Arc::new(AtomicU32::new(1f32.to_bits())) });
         mix.adjusted.len() - 1
     });
     let app = &mut mix.adjusted[at];
-    (app.object, app.unfound) = (object, None);
+    (app.object, app.unfound) = (object, Vec::new());
     change(app);
     app.gain.store(if app.mute { 0f32 } else { app.volume }.to_bits(), Relaxed);
     Ok(())
@@ -308,21 +317,40 @@ mod tests {
         assert_eq!(started(999_999).unwrap(), None);
     }
 
+    fn muted(process: u32, object: AudioObjectID) -> Adjusted {
+        let gain = Arc::new(AtomicU32::new(0));
+        let (object, unfound, unread) = (Some(object), Vec::new(), Vec::new());
+        Adjusted { process, started: (0, 0), volume: 1.0, mute: true, object, unfound, sure: false, unread, gain }
+    }
+
     #[test]
     fn an_app_that_cannot_be_found_stays_apart_unless_its_object_is_known_to_be_wrong() {
-        let gain = Arc::new(AtomicU32::new(0));
-        let mut app =
-            Adjusted { process: 7, started: (0, 0), volume: 1.0, mute: true, object: Some(70), unfound: None, sure: false, unread: None, gain };
+        let mut app = muted(7, 70);
         app.find(Err("busy"), |object| Ok(object == 70));
-        assert!(app.object == Some(70) && app.doubt().is_none(), "the mute still holds");
+        assert!(app.object == Some(70) && app.doubts().next().is_none(), "the mute still holds");
         app.find(Err("busy"), |_| Err("busy too"));
-        assert!(app.object == Some(70) && app.doubt() == Some("busy"), "nobody knows whether it holds");
+        assert!(app.object == Some(70) && app.doubts().eq(["busy", "busy too"]), "nobody knows whether it holds");
         app.find(Err("busy"), |_| Ok(false));
-        assert!(app.object.is_none() && app.doubt() == Some("busy"), "the app has another object now");
+        assert!(app.object.is_none() && app.doubts().eq(["busy"]), "the app has another object now");
         app.find(Ok::<_, &str>(Some(71)), |_| Ok(false));
-        assert!(app.object == Some(71) && app.doubt().is_none());
-        app.unread = Some("denied".into());
-        assert_eq!(app.doubt(), Some("denied"));
+        assert!(app.object == Some(71) && app.doubts().next().is_none());
+    }
+
+    #[test]
+    fn uncertain_apps_and_their_causes_are_each_named_once() {
+        let shown = |id, name: &str| AppStream { id, name: name.into(), detail: String::new(), volume: 1.0, mute: true, sink: String::new() };
+        let apps = [shown(1, "Music"), shown(2, "Web"), shown(3, "Web"), shown(4, "Quiet")];
+        let mut adjusted = [muted(1, 10), muted(2, 20), muted(3, 30), muted(4, 40), muted(5, 50)];
+        assert_eq!(uncertain(&adjusted, &apps), None);
+        adjusted[0].unread = vec!["denied".into()];
+        adjusted[0].find(Err("busy"), |_| Err("busy too"));
+        adjusted[1].find(Err("busy"), |_| Err("busy"));
+        adjusted[2].object = None;
+        adjusted[2].find(Err("busy"), |_| Ok(false));
+        adjusted[3].find(Err("sure"), |_| Ok(true));
+        adjusted[4].find(Err("ended"), |_| Err("ended"));
+        let told = uncertain(&adjusted, &apps).unwrap();
+        assert_eq!(told, "App volume or mute may not apply to Music, Web: denied; busy; busy too.");
     }
 
     #[test]

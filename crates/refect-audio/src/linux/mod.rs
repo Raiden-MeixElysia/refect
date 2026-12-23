@@ -214,7 +214,7 @@ fn run(shared: &Arc<Shared>, device: String, stopped: pw::channel::Receiver<()>)
     )
     .map_err(|e| failed("playback stream", e))?;
 
-    let play_data = Processor::new(shared.clone());
+    let play_data = Processor::new(shared.clone(), SAMPLE_RATE as f32);
     let play_end = end.clone();
     let _play_listener = play
         .add_local_listener_with_user_data(play_data)

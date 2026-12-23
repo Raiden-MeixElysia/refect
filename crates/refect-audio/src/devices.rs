@@ -42,6 +42,7 @@ pub(crate) fn unreadable(cause: impl std::fmt::Display) -> String {
     format!("Could not list outputs and apps: {cause}.")
 }
 
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn unrouted(cause: String) -> String {
     format!("Could not route system audio through Refect: {cause}.")
 }

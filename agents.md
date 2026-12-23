@@ -20,6 +20,7 @@ Refect：系统级 10 段参数均衡器。分支 `elynsh-rewrite` 用 NSH 与 E
 - `nsh test`，真实窗口用 `nsh test --target windows`
 - `cargo test -p refect-core -p refect-dsp -p refect-audio`
 - Linux 后端由 `.github/workflows/test.yml` 在无头 PipeWire 中测试
+- macOS 后端由同一 workflow 在虚拟机测试；本机检查用 `cargo check -p refect-audio --tests --target aarch64-apple-darwin`
 - Windows 后端在有两个输出的实机上测试：`cargo test -p refect-audio --test wasapi -- --ignored`，期间默认输出静音
 
 ## 界面规则

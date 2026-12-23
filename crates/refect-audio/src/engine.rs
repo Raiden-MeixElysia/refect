@@ -2,7 +2,7 @@
 
 use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
-use refect_dsp::{Band, BandKind, Biquad, MAX_BANDS, Preset, SAMPLE_RATE};
+use refect_dsp::{Band, BandKind, Biquad, MAX_BANDS, Preset};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -252,6 +252,7 @@ pub struct Levels {
 /// Equalizes captured audio for the playback stream.
 pub(crate) struct Processor {
     pub(crate) shared: Arc<Shared>,
+    rate: f32,
     seen: u32,
     bypass: bool,
     preamp: f32,
@@ -264,9 +265,11 @@ pub(crate) struct Processor {
 }
 
 impl Processor {
-    pub(crate) fn new(shared: Arc<Shared>) -> Processor {
+    /// `rate` is the sample rate of the audio, in Hz.
+    pub(crate) fn new(shared: Arc<Shared>, rate: f32) -> Processor {
         Processor {
             shared,
+            rate,
             seen: 0,
             bypass: false,
             preamp: 1.0,
@@ -275,7 +278,7 @@ impl Processor {
             z: [[0.0; 2]; MAX_BANDS * CHANNELS],
             l: vec![0.0; BLOCK],
             r: vec![0.0; BLOCK],
-            analyzer: Analyzer::new(),
+            analyzer: Analyzer::new(rate),
         }
     }
 
@@ -316,7 +319,7 @@ impl Processor {
         self.nbands = n;
         for (i, c) in self.coeffs.iter_mut().enumerate().take(n) {
             let (kind, freq, gain, q) = sh.bands[i].load();
-            *c = Biquad::new(kind, freq, gain, q, SAMPLE_RATE as f32);
+            *c = Biquad::new(kind, freq, gain, q, self.rate);
         }
         // A filter that stops running must not play its old tail when it runs again.
         for (i, z) in self.z.iter_mut().enumerate() {
@@ -355,6 +358,7 @@ impl Processor {
 
 /// Turns the newest output into one level per bar.
 struct Analyzer {
+    rate: f32,
     fft: Arc<dyn RealToComplex<f32>>,
     /// The last `SPECTRUM_WINDOW` mono frames, written in a circle from `next`.
     history: Vec<f32>,
@@ -367,9 +371,10 @@ struct Analyzer {
 }
 
 impl Analyzer {
-    fn new() -> Analyzer {
+    fn new(rate: f32) -> Analyzer {
         let fft = RealFftPlanner::new().plan_fft_forward(SPECTRUM_WINDOW);
         Analyzer {
+            rate,
             history: vec![0.0; SPECTRUM_WINDOW],
             next: 0,
             unread: 0,
@@ -409,8 +414,10 @@ impl Analyzer {
             .process_with_scratch(&mut self.input, &mut self.bins, &mut self.scratch)
             .expect("the buffers were made by this FFT");
         for (bar, slot) in bars.iter().enumerate() {
-            let bin = |edge: f32| (bar_hz(edge) * SPECTRUM_WINDOW as f32 / SAMPLE_RATE as f32).round() as usize;
-            let loudest = self.bins[bin(bar as f32 - 0.5)..=bin(bar as f32 + 0.5)].iter().map(|c| c.norm()).fold(0.0, f32::max);
+            let bin = |edge: f32| (bar_hz(edge) * SPECTRUM_WINDOW as f32 / self.rate).round() as usize;
+            let last = bin(bar as f32 + 0.5).min(SPECTRUM_WINDOW / 2);
+            // A bar above half the sample rate has no bins and stays dark.
+            let loudest = self.bins.get(bin(bar as f32 - 0.5)..=last).unwrap_or_default().iter().map(|c| c.norm()).fold(0.0, f32::max);
             let db = 20.0 * (loudest * 4.0 / SPECTRUM_WINDOW as f32).max(1e-5).log10();
             let level = ((db + 54.0) / 54.0).clamp(0.0, 1.0);
             let before = f32::from_bits(slot.load(Relaxed));
@@ -427,6 +434,7 @@ fn bar_hz(position: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use refect_dsp::SAMPLE_RATE;
 
     #[test]
     fn ring_keeps_the_newest_audio_and_pads_with_silence() {
@@ -449,7 +457,7 @@ mod tests {
     fn bypass_takes_effect_on_the_next_block() {
         let shared = Arc::new(Shared::new());
         shared.set_preset(&Preset { name: String::new(), preamp: -6.0, bands: Vec::new() });
-        let mut processor = Processor::new(shared.clone());
+        let mut processor = Processor::new(shared.clone(), SAMPLE_RATE as f32);
         let block = [0.5f32; 64];
         shared.capture(&block, &block);
         processor.play(64);
@@ -466,7 +474,7 @@ mod tests {
             for step in 0..60 {
                 let hz = 50.0 * 200f32.powf(step as f32 / 59.0);
                 let shared = Arc::new(Shared::new());
-                let mut processor = Processor::new(shared.clone());
+                let mut processor = Processor::new(shared.clone(), SAMPLE_RATE as f32);
                 let tone: Vec<f32> = (0..2048 * 4)
                     .map(|i| 0.4 * (std::f32::consts::TAU * hz * i as f32 / SAMPLE_RATE as f32).sin())
                     .collect();
@@ -484,9 +492,21 @@ mod tests {
     }
 
     #[test]
+    fn a_headset_rate_below_the_highest_bar_is_safe() {
+        let shared = Arc::new(Shared::new());
+        let mut processor = Processor::new(shared.clone(), 16_000.0);
+        let tone: Vec<f32> = (0..2048).map(|i| 0.4 * (std::f32::consts::TAU * 7_900.0 * i as f32 / 16_000.0).sin()).collect();
+        shared.capture(&tone, &tone);
+        assert!(processor.play(2048));
+        let above = |bar: usize| bar_hz(bar as f32 - 0.5) > 8_010.0;
+        assert!((0..SPECTRUM_BARS).filter(|&bar| above(bar)).count() > 1);
+        assert!((0..SPECTRUM_BARS).all(|bar| !above(bar) || shared.spectrum()[bar] == 0.0));
+    }
+
+    #[test]
     fn a_sound_early_in_a_long_block_still_shows() {
         let shared = Arc::new(Shared::new());
-        let mut processor = Processor::new(shared.clone());
+        let mut processor = Processor::new(shared.clone(), SAMPLE_RATE as f32);
         let block: Vec<f32> = (0..BLOCK)
             .map(|i| if i < BLOCK / 2 { 0.4 * (std::f32::consts::TAU * 1000.0 * i as f32 / SAMPLE_RATE as f32).sin() } else { 0.0 })
             .collect();
@@ -502,7 +522,7 @@ mod tests {
         for off in turn_off {
             let shared = Arc::new(Shared::new());
             shared.set_preset(&band(BandKind::Peaking));
-            let mut processor = Processor::new(shared.clone());
+            let mut processor = Processor::new(shared.clone(), SAMPLE_RATE as f32);
             shared.capture(&[0.5; 256], &[0.5; 256]);
             processor.play(256);
             off(&shared, &band(BandKind::Off));
@@ -518,7 +538,7 @@ mod tests {
     fn the_bars_fall_at_the_same_speed_at_any_block_size() {
         let after_silence = |frames: usize| {
             let shared = Arc::new(Shared::new());
-            let mut processor = Processor::new(shared.clone());
+            let mut processor = Processor::new(shared.clone(), SAMPLE_RATE as f32);
             shared.spectrum[10].store(1f32.to_bits(), Relaxed);
             (0..8192 / frames).for_each(|_| _ = processor.play(frames));
             shared.spectrum()[10]

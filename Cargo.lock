@@ -2372,6 +2372,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-core-audio-types",
  "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -3175,6 +3176,12 @@ dependencies = [
 name = "refect-audio"
 version = "0.1.2"
 dependencies = [
+ "libc",
+ "objc2 0.6.5",
+ "objc2-core-audio",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
  "pipewire",
  "realfft",
  "refect-dsp",

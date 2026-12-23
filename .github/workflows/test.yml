@@ -47,3 +47,23 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --locked -p refect-audio -p refect-core -p refect-dsp
+
+  macos:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --locked -p refect-audio -p refect-core -p refect-dsp
+      - name: Test against the runner's silent output
+        run: |
+          DB="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          for client in /bin/bash /usr/local/opt/runner/provisioner/provisioner /opt/hca/hosted-compute-agent; do
+            sqlite3 "$DB" "insert or replace into access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier, flags) values ('kTCCServiceAudioCapture', '$client', 1, 2, 3, 1, 'UNUSED', 0)"
+          done
+          cargo test --locked -p refect-audio --test core_audio -- --ignored --nocapture system_audio
+          sqlite3 "$DB" "update access set auth_value = 0 where service = 'kTCCServiceAudioCapture'"
+          killall tccd
+          cargo test --locked -p refect-audio --test core_audio -- --ignored --nocapture missing_permission

@@ -5,6 +5,7 @@ pub mod system;
 
 use crate::devices::{NO_OUTPUT, next_output, settle};
 use crate::engine::{Processor, Shared, failed};
+use refect_dsp::SAMPLE_RATE;
 use std::sync::atomic::Ordering::Release;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
@@ -134,7 +135,7 @@ fn open_chosen(output: &str, source: &Source) -> Result<Playback, String> {
 fn run(shared: &Arc<Shared>, device: &Mutex<String>, switches: Receiver<Switch>) -> Result<(), String> {
     let _com = system::Com::enter().map_err(|e| failed("thread", e))?;
     let _priority = Priority::raise().map_err(|e| failed("priority", e))?;
-    let mut processor = Processor::new(shared.clone());
+    let mut processor = Processor::new(shared.clone(), SAMPLE_RATE as f32);
     let mut route = connect(device)?;
     let mut checked = Instant::now();
     shared.state.store(1, Release);
@@ -187,6 +188,6 @@ fn reconnect(old: Route, device: &Mutex<String>, processor: &mut Processor, shar
     drop(old);
     // Nothing of the old source may play from the new route.
     shared.trim(0);
-    *processor = Processor::new(shared.clone());
+    *processor = Processor::new(shared.clone(), SAMPLE_RATE as f32);
     settle(40, || connect(device))
 }

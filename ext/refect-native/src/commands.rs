@@ -451,7 +451,7 @@ fn change(s: &mut Session, name: &str, command: &Value) -> Result<(), String> {
 
 pub fn answer(s: &mut Session, command: &Value) -> Value {
     let data = match command["cmd"].as_str().unwrap_or("") {
-        "ping" => Ok(json!({"pong": true})),
+        "ping" => Ok(json!({"pong": true, "pid": std::process::id()})),
         "appearance" => Ok(s.appearance()),
         "status" => Ok(status(s)),
         "catalog" => Ok(catalog(s)),

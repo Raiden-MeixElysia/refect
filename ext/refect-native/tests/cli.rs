@@ -52,6 +52,8 @@ fn the_client_drives_a_running_session() {
 
     let running = start().unwrap().unwrap();
     assert!(start().unwrap().is_none());
+    let ping: Value = serde_json::from_str(&refect_core::control::request(r#"{"cmd":"ping"}"#, Duration::from_secs(4)).unwrap()).unwrap();
+    assert_eq!(ping["data"], serde_json::json!({"pong": true, "pid": std::process::id()}));
     mirrored(&mirror, &ask(&home, &["status"]));
     ask(&home, &["install", "Sennheiser", "HD", "600"]);
     let status = ask(&home, &["preset", "hd 600"]);
@@ -68,7 +70,56 @@ fn the_client_drives_a_running_session() {
 
     drop(running);
     assert_eq!(serde_json::from_slice::<Value>(&cli(&home, &["status"]).stdout).unwrap()["ok"], false);
+    #[cfg(not(target_os = "macos"))]
+    opening_tells_which_refect_answers(&home);
     std::fs::remove_dir_all(&home).unwrap();
+}
+
+/// Opens with a client in place of Refect: without arguments it prints its help and exits well, as a second Refect does.
+#[cfg(not(target_os = "macos"))]
+fn open(home: &Path) -> Value {
+    let client = std::env::var_os("REFECT_CLI").unwrap();
+    let output = Command::new(&client).env("REFECT_BIN", &client).env("XDG_CONFIG_HOME", home).args(["--json", "open"]).output().unwrap();
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn opening_tells_which_refect_answers(home: &Path) {
+    use refect_core::control::{Listener, Server};
+    use refect_core::instance::Instance;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let serve = |slow: bool| {
+        let slow = AtomicBool::new(slow);
+        let answer = move |_: &str| {
+            if slow.swap(false, Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            r#"{"ok":true,"data":{"pong":true,"pid":1}}"#.to_string()
+        };
+        Server::start(Listener::bind().unwrap(), answer, |e| panic!("listening ended: {e}")).unwrap()
+    };
+    let asked = serde_json::json!({"ok": true, "data": {"running": true, "launched": false}});
+    let slow = serve(true);
+    assert_eq!(open(home), asked, "a slow Refect is no new one");
+    drop(slow);
+    std::thread::scope(|scope| {
+        let opened = scope.spawn(|| open(home));
+        std::thread::sleep(Duration::from_secs(1));
+        let _first = serve(false);
+        assert_eq!(opened.join().unwrap(), asked, "another Refect was first");
+    });
+    let _held = Instance::take(&refect_core::paths::run_dir().unwrap()).unwrap().unwrap();
+    let began = Instant::now();
+    assert!(open(home)["error"].as_str().unwrap().starts_with("Could not confirm whether Refect is running"));
+    assert!((7..10).contains(&began.elapsed().as_secs()), "{:?}", began.elapsed());
+    let mute = |_: &str| -> String {
+        std::thread::sleep(Duration::from_secs(5));
+        String::new()
+    };
+    let _mute = Server::start(Listener::bind().unwrap(), mute, |e| panic!("listening ended: {e}")).unwrap();
+    let began = Instant::now();
+    assert!(open(home)["error"].as_str().unwrap().starts_with("Could not confirm whether Refect is running"));
+    assert!((7..10).contains(&began.elapsed().as_secs()), "{:?}", began.elapsed());
 }
 
 #[cfg(target_os = "linux")]

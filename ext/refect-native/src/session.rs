@@ -4,14 +4,14 @@ use crate::commands;
 use refect_audio::{Handle, Shared, Snapshot, Status, next_output, system};
 use refect_core::appearance::{self, Surroundings};
 use refect_core::control::{Listener, Server};
+use refect_core::instance::Instance;
 use refect_core::omarchy::{self, Omarchy};
-use refect_core::paths::write_atomic;
+use refect_core::paths::{run_dir, write_atomic};
 use refect_core::settings::ThemeMode;
 use refect_core::state::State;
 use serde_json::{Value, json};
 use std::any::Any;
 use std::collections::BTreeMap;
-use std::io::ErrorKind;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -529,11 +529,16 @@ pub struct Running {
     stopping: Arc<AtomicBool>,
     events: Sender<Event>,
     thread: Option<thread::JoinHandle<()>>,
+    /// Held until everything above has stopped.
+    _instance: Instance,
 }
 
 impl Running {
-    /// Starts answering `refect-cli`, and equalizing when `audio` is set; fails while another Refect answers.
+    /// Starts answering `refect-cli`, and equalizing when `audio` is set; nothing while another Refect runs.
     pub fn start(mut session: Session, audio: bool) -> Result<Option<Running>, String> {
+        let taken = run_dir().and_then(|dir| Instance::take(&dir).map_err(|e| e.to_string()));
+        let unlocked = |e| format!("Could not lock the instance file, so the equalizer did not start: {e}.");
+        let Some(instance) = taken.map_err(unlocked)? else { return Ok(None) };
         let unopened = |e: std::io::Error| format!("Could not open local control channel: {e}.");
         let (events, received) = channel();
         let (clients, failures) = (events.clone(), events.clone());
@@ -543,14 +548,11 @@ impl Running {
         };
         let server = match Listener::bind().and_then(|l| Server::start(l, move |line| answer(&clients, line), failed)) {
             Ok(server) => Some(server),
-            Err(e) if e.kind() == ErrorKind::AddrInUse => return Ok(None),
             Err(e) => {
                 session.report("control", Some(unopened(e)));
                 None
             }
         };
-        // Without the channel macOS cannot tell whether another Refect equalizes already.
-        let audio = audio && (server.is_some() || !cfg!(target_os = "macos"));
         let looks = events.clone();
         let view = session.view.clone();
         let stopping = Arc::new(AtomicBool::new(false));
@@ -563,7 +565,7 @@ impl Running {
             session.run(&received, &stop);
         };
         let thread = thread::Builder::new().name("refect-session".into()).spawn(run).map_err(|e| e.to_string())?;
-        Ok(Some(Running { server, view, stopping, events, thread: Some(thread) }))
+        Ok(Some(Running { server, view, stopping, events, thread: Some(thread), _instance: instance }))
     }
 
     pub fn view(&self) -> &View {

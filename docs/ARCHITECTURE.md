@@ -19,7 +19,7 @@ Refect is a cross-platform 10-band parametric equalizer for Windows, macOS 14.4+
 
 ## Process, startup, and threads
 
-- Launching Refect while already running focuses the existing window on Windows and Linux; on macOS the second process exits. Closing the window keeps the equalizer running in the tray; on desktops without a tray, launching again reopens the window.
+- On startup, Refect acquires a lock on `refect.lock` (released automatically by the OS when the process exits). While the lock is held, a second launch exits on all three platforms; on Windows and Linux it also brings the existing window to the front. Closing the window keeps the equalizer running in the tray; on desktops without a tray, launching again reopens the window.
 - A dedicated session thread in `ext/refect-native` owns the state machine and audio engine and answers both UI commands and local control channel requests.
 - The UI awaits command replies off the main thread and reads spectrum data directly from the engine.
 - A background worker polls outputs and active apps on a timer and wakes early on system changes.
@@ -48,7 +48,7 @@ Beyond core fields (`engine`, `preset`, `bypass`, `auto_preamp`, `auto_output`, 
 ## IPC and CLI
 
 - **Linux**: `$XDG_RUNTIME_DIR/refect.sock`, fallback `/tmp/refect-<uid>.sock`
-- **macOS**: `/tmp/refect-<uid>.sock`
+- **macOS**: `refect/refect.sock` under `getconf DARWIN_USER_CACHE_DIR`, restricted to the current user
 - **Windows**: named pipe `\\.\pipe\refect-<user SID>` restricted to the current user
 - **Protocol**: one JSON request per line, one JSON reply per line. In addition to `refect-cli` subcommands, the channel accepts direct `settings`, `preset-list`, and `autoload` JSON requests. See [CLI.md](CLI.md).
 

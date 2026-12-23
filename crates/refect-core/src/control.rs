@@ -14,22 +14,28 @@ use windows_pipe as system;
 
 pub use system::Listener;
 
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(4);
+pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(4);
 
-/// Sends one line to the running Refect and gives back its answer.
-pub fn request(line: &str) -> Result<String> {
-    exchange(system::connect()?, line)
+/// Sends one line to the running Refect and gives back its answer, all of it within `limit`.
+pub fn request(line: &str, limit: Duration) -> Result<String> {
+    exchange(system::connect, line, limit)
 }
 
-fn exchange(mut stream: system::Stream, line: &str) -> Result<String> {
+fn exchange(connect: impl FnOnce() -> Result<system::Stream> + Send + 'static, line: &str, limit: Duration) -> Result<String> {
     let line = format!("{line}\n");
     let (answer, answered) = channel();
     thread::Builder::new().name("refect-ctl-request".into()).spawn(move || {
-        let mut response = String::new();
-        let read = stream.write_all(line.as_bytes()).and_then(|()| BufReader::new(stream).read_line(&mut response));
-        let _ = answer.send(read.map(|_| response));
+        let ask = || -> Result<String> {
+            let mut stream = connect()?;
+            stream.write_all(line.as_bytes())?;
+            let mut response = String::new();
+            BufReader::new(stream).read_line(&mut response)?;
+            Ok(response)
+        };
+        // Nobody listens once the limit has passed.
+        let _ = answer.send(ask());
     })?;
-    let response = answered.recv_timeout(ANSWER_TIMEOUT).map_err(|_| Error::from(ErrorKind::TimedOut))??;
+    let response = answered.recv_timeout(limit).map_err(|_| Error::from(ErrorKind::TimedOut))??;
     if response.is_empty() { Err(ErrorKind::UnexpectedEof.into()) } else { Ok(response) }
 }
 
@@ -37,7 +43,8 @@ fn exchange(mut stream: system::Stream, line: &str) -> Result<String> {
 pub struct Server {
     stopping: Arc<AtomicBool>,
     address: system::Address,
-    thread: Option<thread::JoinHandle<()>>,
+    /// The listener, which hands over the threads of its clients when it ends.
+    thread: Option<thread::JoinHandle<Vec<thread::JoinHandle<()>>>>,
 }
 
 impl Server {
@@ -51,9 +58,11 @@ impl Server {
         let address = listener.address().clone();
         let stop = stopping.clone();
         let thread = thread::Builder::new().name("refect-ctl".into()).spawn(move || {
-            if let Err(e) = serve(listener, answer, &stop) {
+            let mut clients = Vec::new();
+            if let Err(e) = serve(listener, answer, &stop, &mut clients) {
                 failed(e);
             }
+            clients
         })?;
         Ok(Server { stopping, address, thread: Some(thread) })
     }
@@ -66,13 +75,20 @@ impl Drop for Server {
         // The listener wakes for one more client, and then sees that it should stop.
         match system::connect_to(&self.address) {
             Err(e) if !thread.is_finished() => eprintln!("refect: the control channel was not stopped: {e}"),
-            _ if thread.join().is_err() => eprintln!("refect: the control thread panicked"),
-            _ => {}
+            _ => match thread.join() {
+                Ok(clients) => system::end(clients),
+                Err(_) => eprintln!("refect: the control thread panicked"),
+            },
         }
     }
 }
 
-fn serve(mut listener: Listener, answer: impl Fn(&str) -> String + Send + Sync + 'static, stopping: &AtomicBool) -> Result<()> {
+fn serve(
+    mut listener: Listener,
+    answer: impl Fn(&str) -> String + Send + Sync + 'static,
+    stopping: &AtomicBool,
+    clients: &mut Vec<thread::JoinHandle<()>>,
+) -> Result<()> {
     let answer = Arc::new(answer);
     loop {
         let stream = listener.accept()?;
@@ -80,11 +96,12 @@ fn serve(mut listener: Listener, answer: impl Fn(&str) -> String + Send + Sync +
             return Ok(());
         }
         let answer = answer.clone();
-        thread::Builder::new().name("refect-ctl-client".into()).spawn(move || {
+        clients.retain(|client| !client.is_finished());
+        clients.push(thread::Builder::new().name("refect-ctl-client".into()).spawn(move || {
             if let Err(e) = reply(stream, &*answer) {
                 eprintln!("refect: a control request was not answered: {e}");
             }
-        })?;
+        })?);
     }
 }
 
@@ -109,16 +126,22 @@ mod unix {
     pub type Address = PathBuf;
     pub type Stream = std::os::unix::net::UnixStream;
 
-    /// `$XDG_RUNTIME_DIR/refect.sock`, or a per-user path in `/tmp`; always that on macOS, where it alone keeps Refect single.
-    fn path() -> PathBuf {
-        match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty() && !cfg!(target_os = "macos")) {
+    #[cfg(target_os = "macos")]
+    fn path() -> Result<PathBuf> {
+        crate::paths::run_dir().map(|dir| dir.join("refect.sock")).map_err(Error::other)
+    }
+
+    /// `$XDG_RUNTIME_DIR/refect.sock`, or a per-user path in `/tmp`.
+    #[cfg(not(target_os = "macos"))]
+    fn path() -> Result<PathBuf> {
+        Ok(match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
             Some(dir) => PathBuf::from(dir).join("refect.sock"),
             None => PathBuf::from(format!("/tmp/refect-{}.sock", unsafe { libc::getuid() })),
-        }
+        })
     }
 
     pub fn connect() -> Result<Stream> {
-        connect_to(&path())
+        connect_to(&path()?)
     }
 
     pub fn connect_to(address: &Address) -> Result<Stream> {
@@ -133,7 +156,7 @@ mod unix {
     impl Listener {
         /// Fails with `AddrInUse` while another Refect answers.
         pub fn bind() -> Result<Listener> {
-            Listener::bind_at(path())
+            Listener::bind_at(path()?)
         }
 
         pub(super) fn bind_at(address: Address) -> Result<Listener> {
@@ -160,6 +183,9 @@ mod unix {
     pub fn finish(_: Stream) -> Result<()> {
         Ok(())
     }
+
+    /// Clients that stay do not hold the address.
+    pub fn end(_: Vec<std::thread::JoinHandle<()>>) {}
 }
 
 #[cfg(windows)]
@@ -168,14 +194,17 @@ mod windows_pipe {
     use std::io::{Error, ErrorKind, Result};
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::thread::{self, JoinHandle};
+    use std::time::{Duration, Instant};
     use windows::Win32::Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, LocalFree,
+        ERROR_ACCESS_DENIED, ERROR_NO_DATA, ERROR_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, LocalFree,
     };
     use windows::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
     };
     use windows::Win32::Security::{GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
     use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION};
+    use windows::Win32::System::IO::CancelSynchronousIo;
     use windows::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, WaitNamedPipeW,
     };
@@ -187,6 +216,8 @@ mod windows_pipe {
 
     const BUFFER: u32 = 64 * 1024;
     const BUSY_WAIT_MS: u32 = 2_000;
+    /// How long clients may still read their answers once the server stops.
+    const LINGER: Duration = Duration::from_millis(200);
 
     /// The current user's security identifier, as text.
     fn user_sid() -> Result<String> {
@@ -297,6 +328,26 @@ mod windows_pipe {
     pub fn finish(stream: Stream) -> Result<()> {
         stream.sync_all()
     }
+
+    /// Waits for the clients, and cuts off those that stay: each holds the address.
+    pub fn end(clients: Vec<JoinHandle<()>>) {
+        let deadline = Instant::now() + LINGER;
+        'clients: for client in clients {
+            while !client.is_finished() {
+                if Instant::now() >= deadline && let Err(e) = unsafe { CancelSynchronousIo(HANDLE(client.as_raw_handle())) } {
+                    // Not found: the session still works on its answer, so it is asked again.
+                    if e.code() != ERROR_NOT_FOUND.to_hresult() {
+                        eprintln!("refect: a control client was not cut off and holds the channel: {e}");
+                        continue 'clients;
+                    }
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            if client.join().is_err() {
+                eprintln!("refect: a control client's thread panicked");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -321,6 +372,10 @@ mod tests {
     #[cfg(windows)]
     fn bind(address: &system::Address) -> Result<Listener> {
         Listener::bind_at(address.clone(), "OW".into())
+    }
+
+    fn exchange(stream: system::Stream, line: &str) -> Result<String> {
+        super::exchange(|| Ok(stream), line, ANSWER_TIMEOUT)
     }
 
     fn start(address: &system::Address, answer: impl Fn(&str) -> String + Send + Sync + 'static) -> Server {
@@ -356,6 +411,17 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_that_takes_too_long_counts_against_the_limit() {
+        let began = std::time::Instant::now();
+        let slow = || {
+            thread::sleep(Duration::from_secs(2));
+            Err(ErrorKind::NotFound.into())
+        };
+        assert_eq!(super::exchange(slow, "ping", Duration::from_millis(50)).unwrap_err().kind(), ErrorKind::TimedOut);
+        assert!(began.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
     fn a_stopped_server_leaves_its_address_free() {
         let address = address("stopped");
         for _ in 0..3 {
@@ -364,5 +430,21 @@ mod tests {
             drop(server);
             assert!(system::connect_to(&address).is_err());
         }
+    }
+
+    #[test]
+    fn clients_that_never_finish_do_not_hold_the_address_of_a_stopped_server() {
+        let address = address("held");
+        let server = start(&address, |line| line.repeat(100_000));
+        let silent = system::connect_to(&address).unwrap();
+        let mut halfway = system::connect_to(&address).unwrap();
+        halfway.write_all(b"half a request").unwrap();
+        let mut deaf = system::connect_to(&address).unwrap();
+        deaf.write_all(b"an answer nobody reads\n").unwrap();
+        assert!(exchange(system::connect_to(&address).unwrap(), "ping").unwrap().starts_with("ping"));
+        drop(server);
+        let _server = start(&address, str::to_string);
+        assert_eq!(exchange(system::connect_to(&address).unwrap(), "again").unwrap(), "again\n");
+        drop((silent, halfway, deaf));
     }
 }

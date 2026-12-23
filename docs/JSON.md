@@ -70,6 +70,8 @@ In addition to `engine`, `preset`, `bypass`, `auto_preamp`, `auto_output`, `outp
 - `library[]` entries include `revision`, an opaque string that changes when a preset's saved contents change (unsaved edits do not affect it).
 - `preset.opened`: counter incremented whenever the open preset changes, including saving a copy or saving a new preset; saving changes to the current preset and reverting do not increment it.
 
+Control-channel `ping` requests use the same envelope, returning `{"ok":true,"data":{"pong":true,"pid":<pid>}}` with `pong` and the running Refect process ID (`pid`) inside `data`.
+
 Treat `status.json` as read-only runtime state.
 
 ## File locations
@@ -79,6 +81,7 @@ Treat `status.json` as read-only runtime state.
 | Settings | `$XDG_CONFIG_HOME/refect/settings.json` (`~/.config/refect/settings.json`) | `%APPDATA%\refect\settings.json` |
 | Saved presets (`My presets`) | `$XDG_CONFIG_HOME/refect/presets/*.json` | `%APPDATA%\refect\presets\*.json` |
 | Live status mirror | `$XDG_CACHE_HOME/refect/status.json` (`~/.cache/refect/status.json`) | `%LOCALAPPDATA%\refect\status.json` |
-| Control channel | Linux: `$XDG_RUNTIME_DIR/refect.sock` (fallback `/tmp/refect-<uid>.sock`); macOS: `/tmp/refect-<uid>.sock` | `\\.\pipe\refect-<user SID>` |
+| Control channel | Linux: `$XDG_RUNTIME_DIR/refect.sock` (fallback `/tmp/refect-<uid>.sock`); macOS: `refect/refect.sock` under `getconf DARWIN_USER_CACHE_DIR` (user-only) | `\\.\pipe\refect-<user SID>` |
+| Instance lock | Linux: `$XDG_CACHE_HOME/refect/refect.lock` (`~/.cache/refect/refect.lock`); macOS: `refect/refect.lock` under `getconf DARWIN_USER_CACHE_DIR` | `%LOCALAPPDATA%\refect\refect.lock` |
 
 See [Presets](PRESETS.html) for create, import, edit, install and remove instructions.

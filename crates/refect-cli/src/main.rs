@@ -1,6 +1,7 @@
 //! `refect-cli`: controls a running Refect over its local channel, and edits saved presets offline.
 
 use refect_core::control;
+use refect_core::instance::Instance;
 use refect_core::presets::{self, Entry, Group};
 use refect_core::settings::Settings;
 use refect_dsp::preset::{parse_any, to_easyeffects};
@@ -55,7 +56,7 @@ Add --json anywhere for machine-readable output: {"ok":true,"data":...} or
 "#;
 
 fn rpc(cmd: Value) -> Result<Value, String> {
-    let response = control::request(&cmd.to_string()).map_err(|e| match e.kind() {
+    let response = control::request(&cmd.to_string(), control::ANSWER_TIMEOUT).map_err(|e| match e.kind() {
         ErrorKind::NotFound | ErrorKind::ConnectionRefused => {
             "Refect is not running. Start it with `refect-cli open` or launch Refect.".to_string()
         }
@@ -76,8 +77,21 @@ fn rpc(cmd: Value) -> Result<Value, String> {
     }
 }
 
-fn app_running() -> bool {
-    rpc(json!({"cmd": "status"})).is_ok()
+/// The process id of the running Refect, asked before `deadline`; nothing when none listens.
+fn running_process(deadline: Instant) -> std::io::Result<Option<u64>> {
+    let limit = control::ANSWER_TIMEOUT.min(deadline.saturating_duration_since(Instant::now()));
+    match control::request(&json!({"cmd": "ping"}).to_string(), limit) {
+        Ok(reply) => {
+            let reply: Value = serde_json::from_str(&reply)?;
+            match reply["data"]["pid"].as_u64() {
+                None if reply["ok"] == true => Err(std::io::Error::other("running Refect is an older version whose reply has no pid")),
+                None => Err(ErrorKind::InvalidData.into()),
+                process => Ok(process),
+            }
+        }
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Write a line without panicking when the reader closes the pipe early (for example `| head`).
@@ -421,17 +435,27 @@ fn import_from_args(file: &str, name: Option<&str>, select: bool) -> Result<(Val
 
 /// Starts Refect, or asks the one that runs to show its window; `open` finishes by itself.
 #[cfg(target_os = "macos")]
-fn start_refect() -> Result<Option<Child>, String> {
+fn start_refect() -> Result<Child, String> {
     let mut command = Command::new("open");
     match std::env::var_os("REFECT_BIN") {
         Some(app) => command.arg(app),
         None => command.args(["-b", "io.github.wixisse.refect"]),
     };
-    let output = command.output().map_err(|e| format!("open: {e}"))?;
-    if !output.status.success() {
-        return Err(format!("open: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    command.stderr(std::process::Stdio::piped()).spawn().map_err(|e| format!("open: {e}"))
+}
+
+/// Why the started process failed; `open` says it itself.
+#[cfg(target_os = "macos")]
+fn failure(child: &mut Child, _: ExitStatus) -> String {
+    match std::io::read_to_string(child.stderr.take().unwrap()) {
+        Ok(cause) => format!("open: {}", cause.trim()),
+        Err(e) => format!("open: {e}"),
     }
-    Ok(None)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn failure(_: &mut Child, status: ExitStatus) -> String {
+    format!("Refect exited early ({status}).")
 }
 
 /// The names of the app: a release ships `Refect`, `install.sh` links it as `refect`.
@@ -442,7 +466,7 @@ const APP_NAMES: [&str; 1] = ["Refect.exe"];
 
 /// Starts Refect, or asks the one that runs to show its window.
 #[cfg(not(target_os = "macos"))]
-fn start_refect() -> Result<Option<Child>, String> {
+fn start_refect() -> Result<Child, String> {
     let find = |dir: PathBuf| APP_NAMES.iter().map(|name| dir.join(name)).find(|p| p.is_file());
     let bin = match std::env::var_os("REFECT_BIN") {
         Some(custom) => PathBuf::from(custom),
@@ -459,34 +483,74 @@ fn start_refect() -> Result<Option<Child>, String> {
         command.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
     }
     let null = std::process::Stdio::null;
-    let child = command.stdin(null()).stdout(null()).stderr(null()).spawn();
-    child.map(Some).map_err(|e| format!("launch {}: {e}", bin.display()))
+    command.stdin(null()).stdout(null()).stderr(null()).spawn().map_err(|e| format!("launch {}: {e}", bin.display()))
+}
+
+const OPEN_TIMEOUT: Duration = Duration::from_secs(8);
+const OPEN_CHECK: Duration = Duration::from_millis(80);
+
+/// Lets a failure pass that may be gone when asked again; any other ends `open`.
+fn passing(e: std::io::Error) -> Result<(), String> {
+    match e.kind() {
+        ErrorKind::TimedOut | ErrorKind::InvalidData => Ok(()),
+        // One that quits cuts its clients off.
+        ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe | ErrorKind::ConnectionReset => Ok(()),
+        _ => Err(format!("Could not query Refect's control channel: {e}.")),
+    }
+}
+
+/// Waits before asking again; false once `deadline` has passed.
+fn again(deadline: Instant) -> bool {
+    let left = deadline.saturating_duration_since(Instant::now());
+    std::thread::sleep(OPEN_CHECK.min(left));
+    !left.is_zero()
+}
+
+/// The Refect that runs before another is started, once it is certain whether one does.
+fn already_running(deadline: Instant) -> Result<Option<u64>, String> {
+    let dir = refect_core::paths::run_dir()?;
+    loop {
+        match running_process(deadline) {
+            Ok(Some(process)) => return Ok(Some(process)),
+            // One that starts, quits or lost its channel holds the lock and does not answer.
+            Ok(None) if !Instance::held(&dir).map_err(|e| e.to_string())? => return Ok(None),
+            Ok(None) => {}
+            Err(e) => passing(e)?,
+        }
+        if !again(deadline) {
+            return Err("Could not confirm whether Refect is running within 8 seconds; did not start a new instance or open the window.".into());
+        }
+    }
 }
 
 fn launch_refect() -> Result<(Value, String), String> {
-    let mut running = app_running();
+    let deadline = Instant::now() + OPEN_TIMEOUT;
+    let before = already_running(deadline)?;
     let mut child = start_refect()?;
-    let deadline = Instant::now() + Duration::from_secs(8);
-    while Instant::now() < deadline {
-        let exited = match &mut child {
-            Some(child) => child.try_wait().map_err(|e| format!("wait for Refect: {e}"))?,
-            None => Some(ExitStatus::default()),
-        };
+    loop {
+        let exited = child.try_wait().map_err(|e| format!("wait for Refect: {e}"))?;
         if let Some(status) = exited.filter(|status| !status.success()) {
-            return Err(format!("Refect exited early ({status})."));
+            return Err(failure(&mut child, status));
         }
-        let answers = rpc(json!({"cmd": "ping"})).is_ok();
-        if running && exited.is_some() {
-            return Ok((json!({"running": true, "launched": false}), "Asked running Refect to open its window.".into()));
+        match running_process(deadline) {
+            Ok(Some(process)) => {
+                // On macOS the child is `open`, which does not name the process it started.
+                let new = if cfg!(target_os = "macos") { exited.is_some() && Some(process) != before } else { process == u64::from(child.id()) };
+                if new {
+                    return Ok((json!({"running": true, "launched": true}), "Launched Refect.".into()));
+                }
+                // The child exits well once the Refect that runs has its request.
+                if exited.is_some() {
+                    return Ok((json!({"running": true, "launched": false}), "Asked running Refect to open its window.".into()));
+                }
+            }
+            Ok(None) => {}
+            Err(e) => passing(e)?,
         }
-        if !running && answers {
-            return Ok((json!({"running": true, "launched": true}), "Launched Refect.".into()));
+        if !again(deadline) {
+            return Err("Sent the open request, but received no confirmation within 8 seconds.".into());
         }
-        // The one that ran has quit, so the new process stays and becomes Refect.
-        running &= answers;
-        std::thread::sleep(Duration::from_millis(80));
     }
-    Err(if running { "New Refect process did not exit after 8 seconds; open request unconfirmed." } else { "started Refect but its control socket did not answer within 8 seconds" }.into())
 }
 
 /// The preset library; files that could not be read are named on stderr.

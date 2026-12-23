@@ -1,7 +1,7 @@
 //! The equalizer's state: the open preset, its unsaved edits, bypass, preamp guard and output links.
 
 use crate::presets::{
-    BANDS, Entry, GAIN_RANGE, Group, Library, autoeq_entries, clamp_band, finite, flat, free_file, library_in, normalize, parse_import, remove_preset,
+    BANDS, Entry, GAIN_RANGE, Group, Library, autoeq_entries, check_catalog_id, clamp_band, finite, flat, free_file, library_in, normalize, parse_import, read_saved, remove_preset,
     save_preset_in, write_preset,
 };
 use crate::paths::write_atomic;
@@ -9,22 +9,24 @@ use crate::settings::{PresetFilter, PresetSort, Settings};
 use refect_dsp::preset::to_easyeffects;
 use refect_dsp::{Band, BandKind, Preset, SAMPLE_RATE, response};
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-/// What identifies a preset; saved ones may share a name, so their file does.
+/// What identifies a preset; saved ones may share a name, and a file may come to hold another preset.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Bundled(String),
-    Saved(PathBuf),
+    Saved { path: PathBuf, name: String, catalog_id: Option<String> },
 }
 
 impl Key {
     fn of(e: &Entry) -> Key {
         match &e.path {
-            Some(path) => Key::Saved(path.clone()),
+            Some(path) => Key::Saved { path: path.clone(), name: e.preset.name.clone(), catalog_id: e.catalog_id.clone() },
             None => Key::Bundled(e.preset.name.clone()),
         }
     }
+
 }
 
 /// What an output's link opens.
@@ -38,6 +40,7 @@ enum Linked {
 struct Origin {
     current: Option<usize>,
     is_flat: bool,
+    gone: Option<Preset>,
     preset: Preset,
     selected: usize,
     last_kind: [BandKind; BANDS],
@@ -45,7 +48,7 @@ struct Origin {
 
 impl Origin {
     fn new(current: Option<usize>, preset: Preset) -> Origin {
-        Origin { current, is_flat: current.is_none(), selected: loudest_band(&preset), last_kind: active_kinds(&preset), preset }
+        Origin { current, is_flat: current.is_none(), gone: None, selected: loudest_band(&preset), last_kind: active_kinds(&preset), preset }
     }
 }
 
@@ -55,9 +58,13 @@ pub struct State {
     settings_error: Option<String>,
     entries: Vec<Entry>,
     library_errors: Vec<String>,
+    /// Which presets lost their unsaved edits since the user last had the folder read.
+    dropped: Vec<String>,
     current: Option<usize>,
     /// The built-in flat response is open, not a new preset or one whose file is gone.
     is_flat: bool,
+    /// What the open preset's file held before it went.
+    gone: Option<Preset>,
     preset: Preset,
     /// How often another preset was opened.
     opened: u64,
@@ -88,8 +95,10 @@ impl State {
             settings_error,
             entries: library.entries,
             library_errors: library.errors,
+            dropped: Vec::new(),
             current: None,
             is_flat: true,
+            gone: None,
             selected: loudest_band(&preset),
             last_kind: active_kinds(&preset),
             preset,
@@ -126,7 +135,7 @@ impl State {
         self.drafts.get(&self.key(i)).unwrap_or(&self.entries[i].preset)
     }
 
-    /// Changes whenever another preset is opened, and stays while this one is edited, saved or reverted.
+    /// Changes whenever another preset is opened, a saved copy too, and stays while this one is edited, saved or reverted.
     pub fn opened(&self) -> u64 {
         self.opened
     }
@@ -147,9 +156,9 @@ impl State {
         self.origin.is_some()
     }
 
-    /// Settings and preset files that could not be read.
+    /// Settings and preset files that could not be read, and unsaved edits that were lost.
     pub fn errors(&self) -> impl Iterator<Item = &str> {
-        self.settings_error.iter().chain(&self.library_errors).map(String::as_str)
+        self.settings_error.iter().chain(&self.library_errors).chain(&self.dropped).map(String::as_str)
     }
 
     /// Saves changed settings, then applies them; a file that failed to load is never overwritten.
@@ -193,6 +202,7 @@ impl State {
     fn set_preset(&mut self, current: Option<usize>, preset: Preset) {
         self.current = current;
         self.is_flat = false;
+        self.gone = None;
         self.preset = preset;
         self.selected = loudest_band(&self.preset);
         self.last_kind = active_kinds(&self.preset);
@@ -215,6 +225,25 @@ impl State {
         }
     }
 
+    fn lose(&mut self, name: &str) {
+        self.dropped.push(format!("Discarded unsaved edits for {name} because its preset file is missing or was replaced."));
+    }
+
+    /// Keeps the edits of what is left for another preset, or says that they go because their file is gone.
+    fn leave(&mut self) {
+        let (gone, preset) = match self.origin.take() {
+            // The new preset is given up; what was open before it goes too.
+            Some(o) => (o.gone, o.preset),
+            None => {
+                self.stash_draft();
+                (self.gone.take(), self.preset.clone())
+            }
+        };
+        if gone.is_some_and(|saved| self.differs(&saved, &preset)) {
+            self.lose(&preset.name);
+        }
+    }
+
     pub fn is_modified(&self, i: usize) -> bool {
         if self.current == Some(i) {
             self.differs(&self.entries[i].preset, &self.preset)
@@ -228,10 +257,9 @@ impl State {
         if i >= self.entries.len() {
             return;
         }
-        self.stash_draft();
-        self.origin = None;
-        let preset = self.as_opened(i).clone();
-        self.open_preset(Some(i), preset);
+        self.leave();
+        let draft = self.drafts.remove(&self.key(i));
+        self.open_preset(Some(i), draft.unwrap_or_else(|| self.entries[i].preset.clone()));
     }
 
     /// Drops one preset's unsaved edits.
@@ -249,23 +277,49 @@ impl State {
         }
     }
 
-    /// Reads the preset folder again, keeping the open preset; an unreadable folder changes nothing but `errors`.
+    /// Reads the preset folder again for the user, who has seen by now which edits were lost before.
     pub fn rescan(&mut self) -> Result<(), String> {
-        let current = self.current.map(|i| self.key(i));
-        let origin = self.origin.as_ref().and_then(|o| o.current).map(|i| self.key(i));
+        self.dropped.clear();
+        self.reread()
+    }
+
+    /// Reads the preset folder again, keeping the open preset; an unreadable folder changes nothing but `errors`.
+    pub fn reread(&mut self) -> Result<(), String> {
         match library_in(&self.dir.join("presets")) {
-            Ok(library) => (self.entries, self.library_errors) = (library.entries, library.errors),
+            Ok(library) => {
+                self.library_errors = library.errors;
+                self.relist(library.entries);
+                Ok(())
+            }
             Err(error) => {
                 self.library_errors = vec![error.clone()];
-                return Err(error);
+                Err(error)
             }
         }
-        self.current = current.and_then(|key| self.position(&key));
-        let origin = origin.and_then(|key| self.position(&key));
-        if let Some(o) = &mut self.origin {
-            o.current = origin;
+    }
+
+    /// Replaces the listed presets and notes which left with unsaved edits; the open one stays as it is.
+    fn relist(&mut self, entries: Vec<Entry>) {
+        let current = self.current.map(|i| self.key(i));
+        let origin = self.origin.as_ref().and_then(|o| o.current).map(|i| self.key(i));
+        let before = std::mem::replace(&mut self.entries, entries);
+        let at = current.and_then(|key| self.position(&key));
+        if let (Some(i), None) = (self.current, at) {
+            self.gone = Some(before[i].preset.clone());
         }
-        Ok(())
+        self.current = at;
+        let at = origin.as_ref().and_then(|key| self.position(key));
+        if let Some(o) = &mut self.origin {
+            if let (Some(i), None) = (o.current, at) {
+                o.gone = Some(before[i].preset.clone());
+            }
+            o.current = at;
+        }
+        let (kept, dropped): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            std::mem::take(&mut self.drafts).into_iter().partition(|(key, _)| self.position(key).is_some());
+        self.drafts = kept;
+        // The new preset still holds the edits of the one before it.
+        dropped.iter().filter(|(key, _)| origin.as_ref() != Some(key)).for_each(|(_, preset)| self.lose(&preset.name));
     }
 
     pub fn is_installed(&self, e: &Entry) -> bool {
@@ -276,10 +330,8 @@ impl State {
     fn settings_without(&self, i: usize) -> Settings {
         let mut settings = self.settings.clone();
         let leaving = &self.entries[i];
-        let same_name = |e: &Entry| e.preset.name.eq_ignore_ascii_case(&leaving.preset.name);
-        if !self.entries.iter().enumerate().any(|(j, e)| j != i && self.is_installed(e) && same_name(e)) {
-            settings.autoload.retain(|_, linked| !linked.eq_ignore_ascii_case(&leaving.preset.name));
-        }
+        let namesake = self.entries.iter().enumerate().any(|(j, e)| j != i && self.is_installed(e) && e.preset.name == leaving.preset.name);
+        settings.autoload.retain(|_, linked| namesake || self.named(linked) != Some(Linked::Entry(i)));
         if leaving.group == Group::AutoEq {
             settings.installed.remove(&leaving.preset.name);
         }
@@ -416,6 +468,7 @@ impl State {
             self.origin = Some(Origin {
                 current: self.current,
                 is_flat: self.is_flat,
+                gone: self.gone.clone(),
                 preset: self.preset.clone(),
                 selected: self.selected,
                 last_kind: self.last_kind,
@@ -449,10 +502,8 @@ impl State {
     /// Saves the community preset `id` in a new file of My presets under a name of its own, without opening it.
     pub fn add_community(&mut self, id: &str, preset: &Preset) -> Result<(), String> {
         let failed = |e: String| format!("Could not save preset: {e}");
-        if id.is_empty() || id.len() > 512 || id.chars().any(char::is_control) {
-            return Err("a catalog id of 1 to 512 bytes without control characters is required".into());
-        }
-        self.rescan()?;
+        check_catalog_id(id)?;
+        self.reread()?;
         if self.entries.iter().any(|e| e.catalog_id.as_deref() == Some(id)) {
             return Ok(());
         }
@@ -464,8 +515,12 @@ impl State {
             n += 1;
         }
         let path = free_file(&self.dir.join("presets"), &name).map_err(failed)?;
-        write_preset(&path, &normalize(Preset { name, ..preset.clone() }), Some(id)).map_err(failed)?;
-        self.rescan()
+        let preset = normalize(Preset { name, ..preset.clone() });
+        write_preset(&path, &preset, Some(id)).map_err(failed)?;
+        self.entries.push(Entry { group: Group::Saved, preset, path: Some(path), catalog_id: Some(id.into()) });
+        // `errors` keeps why the folder could not be read.
+        let _ = self.reread();
+        Ok(())
     }
 
     /// Drops the new preset and returns to what was open before it.
@@ -473,7 +528,11 @@ impl State {
         let Some(origin) = self.origin.take() else { return };
         self.opened += 1;
         self.current = origin.current;
+        if let Some(i) = self.current {
+            self.drafts.remove(&self.key(i));
+        }
         self.is_flat = origin.is_flat;
+        self.gone = origin.gone;
         self.preset = origin.preset;
         self.selected = origin.selected;
         self.last_kind = origin.last_kind;
@@ -496,27 +555,52 @@ impl State {
         }
         let preset = normalize(Preset { name: name.into(), ..self.preset.clone() });
         let path = save_preset_in(&self.dir.join("presets"), &preset).map_err(|e| format!("Could not save preset: {e}"))?;
-        self.open_saved(path)
+        self.open_saved(Entry { group: Group::Saved, preset, path: Some(path), catalog_id: None })
     }
 
     /// Writes the open saved preset's edits to its file.
     pub fn save_changes(&mut self) -> Result<(), String> {
-        let Some(entry) = self.current.map(|i| &self.entries[i]) else { return Ok(()) };
-        let Some(path) = entry.path.clone() else { return Ok(()) };
+        let gone = format!("Preset {} is no longer available.", self.preset.name);
+        let failed = |e: String| format!("Could not save changes: {e}");
+        let Some(entry) = self.current.map(|i| &self.entries[i]) else { return Err(gone) };
+        let Some(path) = entry.path.clone() else { return Err(gone) };
+        let is_there = match read_saved(&path) {
+            Ok(Ok((preset, id))) => preset.name == entry.preset.name && id == entry.catalog_id,
+            // What cannot be understood is mended by saving.
+            Ok(Err(_)) => true,
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            Err(e) => return Err(failed(format!("read {}: {e}", path.display()))),
+        };
+        if !is_there {
+            self.reread().map_err(failed)?;
+            return Err(gone);
+        }
         let preset = normalize(Preset { name: entry.preset.name.clone(), ..self.preset.clone() });
-        write_preset(&path, &preset, entry.catalog_id.as_deref()).map_err(|e| format!("Could not save changes: {e}"))?;
-        self.open_saved(path)
+        write_preset(&path, &preset, entry.catalog_id.as_deref()).map_err(failed)?;
+        let saved = Entry { preset, ..entry.clone() };
+        self.open_saved(saved)
     }
 
-    fn open_saved(&mut self, path: PathBuf) -> Result<(), String> {
-        // `errors` keeps why the folder could not be read.
-        let _ = self.rescan();
-        let i = self.position(&Key::Saved(path)).ok_or("Saved preset was not found after rescanning.")?;
-        if self.current != Some(i) {
-            self.stash_draft();
+    /// Opens the preset just written to its file, which need not be readable again for that.
+    fn open_saved(&mut self, saved: Entry) -> Result<(), String> {
+        let path = saved.path.clone().ok_or("a saved preset has a file")?;
+        let key = Key::of(&saved);
+        let another = self.current.map(|i| self.key(i)).as_ref() != Some(&key);
+        // A preset whose file was gone has just been saved, so nothing of it is lost.
+        if another && (self.current.is_some() || self.origin.is_some()) {
+            self.leave();
         }
-        self.drafts.remove(&self.key(i));
-        self.origin = None;
+        // Saving under a preset's name replaces it, and with it its edits.
+        let replaced = |key: &Key| matches!(key, Key::Saved { path: file, name, .. } if *file == path && name.eq_ignore_ascii_case(&saved.preset.name));
+        self.drafts.retain(|key, _| !replaced(key));
+        match self.entries.iter().position(|e| e.path.as_ref() == Some(&path)) {
+            Some(i) => self.entries[i] = saved,
+            None => self.entries.push(saved),
+        }
+        // `errors` keeps why the folder could not be read.
+        let _ = self.reread();
+        let i = self.position(&key).ok_or("Saved preset was not found after rescanning.")?;
+        self.opened += u64::from(another);
         self.set_preset(Some(i), self.entries[i].preset.clone());
         Ok(())
     }
@@ -533,8 +617,11 @@ impl State {
         remove_preset(&path).map_err(failed)?;
         let unlinked = self.change_settings(|s| *s = without);
         self.close(i);
+        let mut left = self.entries.clone();
+        left.remove(i);
+        self.relist(left);
         // `errors` keeps why the folder could not be read.
-        let _ = self.rescan();
+        let _ = self.reread();
         unlinked.map_err(|cause| format!("Deleted preset {name}, but could not clear output links. {cause}"))
     }
 
@@ -564,8 +651,7 @@ impl State {
         match self.linked(output)? {
             Some(Linked::Entry(i)) => self.select(i),
             Some(Linked::Flat) => {
-                self.stash_draft();
-                self.origin = None;
+                self.leave();
                 self.open_flat();
             }
             None => {}
@@ -578,9 +664,10 @@ impl State {
         self.named(name).map(Some).ok_or_else(|| format!("Could not find preset {name} for {output}."))
     }
 
-    /// What a link by this name opens.
+    /// What a link by this name opens, preferring the same letter case.
     fn named(&self, name: &str) -> Option<Linked> {
-        let entry = self.entries.iter().position(|e| self.is_installed(e) && e.preset.name.eq_ignore_ascii_case(name));
+        let find = |same: fn(&str, &str) -> bool| self.entries.iter().position(|e| self.is_installed(e) && same(&e.preset.name, name));
+        let entry = find(|a, b| a == b).or_else(|| find(str::eq_ignore_ascii_case));
         entry.map(Linked::Entry).or_else(|| name.eq_ignore_ascii_case("Flat").then_some(Linked::Flat))
     }
 
@@ -598,7 +685,7 @@ impl State {
     /// Links an output to the open preset.
     pub fn link_open(&mut self, output: &str) -> Result<(), String> {
         // The files may have changed since they were read.
-        self.rescan()?;
+        self.reread()?;
         let target = self.open_target().ok_or_else(|| {
             if self.is_flat || self.is_creating() {
                 "Save this preset before linking it to an output.".to_string()

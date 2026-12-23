@@ -310,7 +310,7 @@ fn notify_app(select: Option<&str>) -> Result<Option<Value>, String> {
     if rpc(json!({"cmd": "ping"})).is_err() {
         return Ok(None);
     }
-    let mut status = rpc(json!({"cmd": "rescan"}))?;
+    let mut status = rpc(json!({"cmd": "rescan", "notify": true}))?;
     if let Some(name) = select {
         status = rpc(json!({"cmd": "select", "name": name}))?;
     }

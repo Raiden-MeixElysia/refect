@@ -65,7 +65,7 @@ fn status_keeps_every_field_the_panel_and_scripts_read() {
     assert_eq!(keys(&status["preset"]["bands"][0]), ["freq", "gain", "index", "kind", "kind_key", "on", "q"]);
     assert_eq!(keys(&status["outputs"][0]), ["detail", "index", "label", "name", "running", "selected"]);
     assert_eq!(keys(&status["apps"][0]), ["detail", "id", "mute", "name", "routed", "sink", "volume"]);
-    assert_eq!(keys(&status["library"][0]), ["active", "catalog_id", "file", "group", "group_key", "index", "modified", "name", "preamp"]);
+    assert_eq!(keys(&status["library"][0]), ["active", "catalog_id", "file", "group", "group_key", "index", "modified", "name", "preamp", "revision"]);
     assert_eq!(status["preset_list"], json!({"filter": "all", "sort": "library", "compact": true, "shown": [0], "counts": [1, 1, 0, 1]}));
     assert_eq!(status["engine"], "disabled");
     assert_eq!(status["library"][0]["group_key"], "autoeq");
@@ -407,4 +407,73 @@ fn the_window_acts_on_the_file_it_shows_or_not_at_all() {
     assert!(presets.join("a.json").exists());
     let hidden = json!({"cmd": "select", "name": "Sennheiser HD 600", "file": null});
     assert_eq!(refuse(&mut s, hidden), "Preset Sennheiser HD 600 is no longer available.");
+}
+
+#[test]
+fn a_file_replaced_by_the_users_own_preset_is_not_deleted_for_the_catalogs() {
+    let (folder, mut s) = session("replaced");
+    let preset = json!({"name": "Acme", "preamp": 0.0, "bands": []});
+    assert!(refuse(&mut s, json!({"cmd": "add", "id": "a\n", "preset": preset})).starts_with("a catalog id of 1 to 512 bytes"));
+    let listed = ask(&mut s, json!({"cmd": "add", "id": "a", "preset": preset}))["library"][0].clone();
+    let file = folder.0.join("presets").join(listed["file"].as_str().unwrap());
+    let own = std::fs::read_to_string(&file).unwrap().replace("\"catalog_id\": \"a\"", "\"catalog_id\": null");
+    std::fs::write(&file, own).unwrap();
+    let delete = |id: Value| json!({"cmd": "delete", "name": "Acme", "file": listed["file"], "catalog_id": id});
+    assert_eq!(refuse(&mut s, delete(json!("a"))), "Preset Acme is no longer available.");
+    assert!(file.exists());
+    assert_eq!(refuse(&mut s, delete(json!(7))), "catalog_id must be a string");
+    assert_eq!(refuse(&mut s, json!({"cmd": "delete", "name": "Acme", "catalog_id": 7})), "catalog_id must be a string");
+    assert_eq!(refuse(&mut s, json!({"cmd": "delete", "name": "Acme", "catalog_id": "a"})), "Preset Acme is no longer available.");
+    std::fs::copy(&file, file.with_file_name("twin.json")).unwrap();
+    assert_eq!(refuse(&mut s, json!({"cmd": "delete", "name": "Acme", "catalog_id": null})), "ambiguous preset \"Acme\": acme.json, twin.json");
+    ask(&mut s, delete(Value::Null));
+    assert!(!file.exists());
+}
+
+#[test]
+fn the_revision_follows_what_is_saved_and_not_unsaved_edits() {
+    let (_folder, mut s) = session("revision");
+    let revision = |status: &Value| status["library"][0]["revision"].clone();
+    let saved = revision(&ask(&mut s, json!({"cmd": "save", "name": "Desk"})));
+    assert_eq!(revision(&ask(&mut s, json!({"cmd": "band", "index": 1, "gain": 4.0}))), saved);
+    assert_ne!(revision(&ask(&mut s, json!({"cmd": "save"}))), saved);
+}
+
+#[test]
+fn lost_edits_stay_reported_until_the_user_rescans() {
+    let (folder, mut s) = session("lost");
+    ask(&mut s, json!({"cmd": "save", "name": "A"}));
+    ask(&mut s, json!({"cmd": "band", "index": 1, "gain": 4.0}));
+    // `A` keeps its edits as a draft while `B` is open.
+    ask(&mut s, json!({"cmd": "save", "name": "B"}));
+    assert_eq!(ask(&mut s, json!({"cmd": "rescan", "notify": true}))["error"], Value::Null);
+    std::fs::remove_file(folder.0.join("presets").join("a.json")).unwrap();
+    for _ in 0..2 {
+        let error = ask(&mut s, json!({"cmd": "rescan", "notify": true}))["error"].clone();
+        assert!(error.as_str().unwrap().starts_with("Discarded unsaved edits for A because "), "{error}");
+    }
+    assert_eq!(ask(&mut s, json!({"cmd": "rescan"}))["error"], Value::Null);
+}
+
+#[test]
+fn a_failed_rescan_shows_in_the_status_at_once() {
+    let (folder, mut s) = session("rescan");
+    std::fs::write(folder.0.join("presets"), "").unwrap();
+    let error = refuse(&mut s, json!({"cmd": "rescan"}));
+    assert_eq!(ask(&mut s, json!({"cmd": "status"}))["error"], json!(error));
+}
+
+#[test]
+fn a_link_to_flat_prefers_the_users_preset_with_the_same_letter_case() {
+    let (folder, mut s) = session("flat-case");
+    let link = |name: &str| json!({"cmd": "autoload", "preset": name});
+    ask(&mut s, json!({"cmd": "output", "name": "usb"}));
+    assert_eq!(ask(&mut s, link("flat"))["autoload"]["usb"], "Flat");
+    ask(&mut s, json!({"cmd": "save", "name": "Flat"}));
+    let presets = folder.0.join("presets");
+    let text = std::fs::read_to_string(presets.join("flat.json")).unwrap();
+    std::fs::write(presets.join("lower.json"), text.replace("Flat", "flat")).unwrap();
+    ask(&mut s, json!({"cmd": "rescan"}));
+    assert_eq!(ask(&mut s, link("flat"))["autoload"]["usb"], "flat");
+    assert_eq!(ask(&mut s, link("Flat"))["autoload"]["usb"], "Flat");
 }

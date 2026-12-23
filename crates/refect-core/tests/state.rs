@@ -317,3 +317,235 @@ fn an_unreadable_folder_keeps_the_open_preset_and_its_edits() {
     assert!(s.save_changes().unwrap_err().starts_with("Could not save changes: "));
     assert_eq!(s.preset().bands[0].gain, 3.0);
 }
+
+/// Two presets whose names differ in letter case only, in the order `Desk`, `desk`.
+fn two_desks(tag: &str) -> (PathBuf, State) {
+    let dir = folder(tag);
+    let mut s = State::open(dir.clone());
+    s.save_as("Desk").unwrap();
+    let presets = dir.join("presets");
+    let text = std::fs::read_to_string(presets.join("desk.json")).unwrap();
+    std::fs::write(presets.join("other.json"), text.replace("Desk", "desk")).unwrap();
+    s.rescan().unwrap();
+    (dir, s)
+}
+
+#[test]
+fn a_link_opens_the_preset_with_the_same_letter_case() {
+    let (_, mut s) = two_desks("state-letter-case");
+    s.set_autoload("speaker", Some("desk")).unwrap();
+    s.set_output("speaker").unwrap();
+    assert_eq!((s.current(), s.is_linked("speaker")), (Some(index(&s, "desk")), true));
+    s.set_autoload("hdmi", Some("Desk")).unwrap();
+    s.delete(index(&s, "desk")).unwrap();
+    assert_eq!(s.settings().autoload.keys().collect::<Vec<_>>(), ["hdmi"]);
+}
+
+#[test]
+fn opened_changes_when_a_copy_is_saved_but_not_when_changes_are() {
+    let mut s = State::open(folder("state-opened"));
+    s.save_as("Desk").unwrap();
+    let desk = s.opened();
+    s.edit_band(0, |b| b.gain = 2.0);
+    s.save_changes().unwrap();
+    s.save_as("Desk").unwrap();
+    assert_eq!(s.opened(), desk);
+    s.save_as("Copy").unwrap();
+    assert_eq!(s.opened(), desk + 1);
+    s.start_new();
+    let new = s.opened();
+    s.save_as("Fresh").unwrap();
+    assert_eq!(s.opened(), new + 1);
+}
+
+#[test]
+fn a_file_that_holds_another_preset_now_gets_neither_the_edits_nor_the_link() {
+    let dir = folder("state-replaced");
+    let mut s = State::open(dir.clone());
+    s.save_as("Desk").unwrap();
+    s.edit_band(0, |b| b.gain = 3.0);
+    s.save_as("Copy").unwrap();
+    open(&mut s, "Desk");
+    s.edit_band(0, |b| b.gain = 6.0);
+    open(&mut s, "Copy");
+    let file = dir.join("presets").join("desk.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("Desk", "Other")).unwrap();
+    s.rescan().unwrap();
+    assert_eq!(s.errors().collect::<Vec<_>>(), ["Discarded unsaved edits for Desk because its preset file is missing or was replaced."]);
+    let other = index(&s, "Other");
+    assert!(!s.is_modified(other));
+    s.select(other);
+    s.edit_band(0, |b| b.gain = 9.0);
+    std::fs::write(&file, text.replace("Desk", "Third")).unwrap();
+    assert_eq!(s.link_open("speaker").unwrap_err(), "Preset Other is no longer available.");
+    assert_eq!((s.current(), s.preset().bands[0].gain), (None, 9.0));
+    assert_eq!(s.errors().count(), 1, "stays until the user has the folder read");
+    s.rescan().unwrap();
+    assert_eq!(s.errors().count(), 0);
+}
+
+#[test]
+fn saving_changes_never_overwrites_another_preset_that_took_the_file() {
+    let dir = folder("state-overwrite");
+    let mut s = State::open(dir.clone());
+    s.save_as("Desk").unwrap();
+    s.edit_band(0, |b| b.gain = 3.0);
+    let file = dir.join("presets").join("desk.json");
+    let other = std::fs::read_to_string(&file).unwrap().replace("Desk", "Other");
+    std::fs::write(&file, &other).unwrap();
+    assert_eq!(s.save_changes().unwrap_err(), "Preset Desk is no longer available.");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), other);
+    assert_eq!((s.current(), s.preset().bands[0].gain, s.errors().count()), (None, 3.0, 0));
+    assert_eq!(s.save_changes().unwrap_err(), "Preset Desk is no longer available.");
+    s.save_as("Mine").unwrap();
+    assert_eq!((s.preset().bands[0].gain, s.errors().count()), (3.0, 0));
+}
+
+#[test]
+fn saving_changes_does_not_bring_back_a_deleted_file() {
+    let dir = folder("state-not-back");
+    let mut s = State::open(dir.clone());
+    s.save_as("Desk").unwrap();
+    s.edit_band(0, |b| b.gain = 3.0);
+    let file = dir.join("presets").join("desk.json");
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(s.save_changes().unwrap_err(), "Preset Desk is no longer available.");
+    assert!(!file.exists());
+    open(&mut s, HD600);
+    assert!(s.errors().next().unwrap().starts_with("Discarded unsaved edits for Desk because "));
+}
+
+#[test]
+fn edits_whose_file_went_while_a_new_preset_was_made_are_reported_once_it_is_left() {
+    for save in [true, false] {
+        let dir = folder(if save { "state-new-saved" } else { "state-new-left" });
+        let mut s = State::open(dir.clone());
+        s.save_as("Desk").unwrap();
+        s.edit_band(0, |b| b.gain = 3.0);
+        s.start_new();
+        std::fs::remove_file(dir.join("presets").join("desk.json")).unwrap();
+        s.reread().unwrap();
+        assert_eq!(s.errors().count(), 0);
+        if save { s.save_as("New").unwrap() } else { open(&mut s, HD600) }
+        assert_eq!(s.errors().count(), 1);
+    }
+}
+
+#[test]
+fn leaving_an_unedited_preset_whose_file_is_gone_loses_nothing() {
+    for creating in [true, false] {
+        let dir = folder(if creating { "state-gone-new" } else { "state-gone" });
+        let mut s = State::open(dir.clone());
+        s.save_as("Desk").unwrap();
+        if creating { s.start_new() }
+        std::fs::remove_file(dir.join("presets").join("desk.json")).unwrap();
+        s.reread().unwrap();
+        open(&mut s, HD600);
+        assert_eq!(s.errors().count(), 0);
+    }
+}
+
+#[test]
+fn cancelling_a_new_preset_still_reports_later_that_the_one_before_it_was_lost() {
+    let dir = folder("state-gone-cancel");
+    let mut s = State::open(dir.clone());
+    s.save_as("Desk").unwrap();
+    s.edit_band(0, |b| b.gain = 3.0);
+    s.start_new();
+    std::fs::remove_file(dir.join("presets").join("desk.json")).unwrap();
+    s.reread().unwrap();
+    s.cancel_new();
+    assert_eq!((s.preset().bands[0].gain, s.errors().count()), (3.0, 0));
+    open(&mut s, HD600);
+    assert_eq!(s.errors().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_may_not_be_read_is_not_overwritten() {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let dir = folder("state-forbidden");
+    let mut s = State::open(dir.clone());
+    s.save_as("Desk").unwrap();
+    s.edit_band(0, |b| b.gain = 3.0);
+    let file = dir.join("presets").join("desk.json");
+    let before = std::fs::read_to_string(&file).unwrap();
+    let allow = |mode| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o000);
+    let error = s.save_changes().unwrap_err();
+    allow(0o600);
+    assert!(error.starts_with("Could not save changes: read "), "{error}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+}
+
+#[test]
+fn saving_under_another_letter_case_counts_as_another_preset() {
+    let mut s = State::open(folder("state-recase"));
+    s.save_as("Desk").unwrap();
+    let desk = s.opened();
+    s.save_as("desk").unwrap();
+    assert_eq!((s.opened(), s.preset().name.as_str()), (desk + 1, "desk"));
+    assert_eq!(s.listed(Group::Saved, "").len(), 1);
+}
+
+#[test]
+fn edits_of_a_deleted_file_are_reported_even_when_a_new_preset_takes_its_name() {
+    let dir = folder("state-reused-file");
+    let mut s = State::open(dir.clone());
+    s.save_as("Desk").unwrap();
+    s.edit_band(0, |b| b.gain = 3.0);
+    s.start_new();
+    s.save_as("Other").unwrap();
+    std::fs::remove_file(dir.join("presets").join("desk.json")).unwrap();
+    s.save_as("Desk!").unwrap();
+    assert_eq!(s.entries()[index(&s, "Desk!")].file(), Some("desk.json"));
+    s.delete(index(&s, "Other")).unwrap();
+    assert!(s.errors().next().unwrap().starts_with("Discarded unsaved edits for Desk because "));
+}
+
+#[test]
+fn edits_that_are_still_open_are_not_reported_as_lost() {
+    let dir = folder("state-open-edits");
+    let mut s = State::open(dir.clone());
+    s.save_as("Desk").unwrap();
+    s.edit_band(0, |b| b.gain = 3.0);
+    s.save_as("Copy").unwrap();
+    open(&mut s, "Desk");
+    s.edit_band(0, |b| b.gain = 6.0);
+    open(&mut s, "Copy");
+    open(&mut s, "Desk");
+    s.start_new();
+    std::fs::remove_file(dir.join("presets").join("desk.json")).unwrap();
+    s.rescan().unwrap();
+    assert_eq!(s.errors().count(), 0);
+    s.cancel_new();
+    assert_eq!((s.current(), s.preset().bands[0].gain), (None, 6.0));
+}
+
+/// Lets files in the folder change while its list cannot be read.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_listed_still_shows_what_was_saved_and_deleted() {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let dir = folder("state-unlistable");
+    let mut s = State::open(dir.clone());
+    s.save_as("Desk").unwrap();
+    s.save_as("Gone").unwrap();
+    open(&mut s, "Desk");
+    s.edit_band(0, |b| b.gain = 3.0);
+    let allow = |mode| std::fs::set_permissions(dir.join("presets"), std::fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o300);
+    let (saved, deleted) = (s.save_changes(), s.delete(index(&s, "Gone")));
+    allow(0o700);
+    assert_eq!((saved, deleted), (Ok(()), Ok(())));
+    assert_eq!((s.preset().bands[0].gain, s.is_modified(index(&s, "Desk"))), (3.0, false));
+    assert!(s.entries().iter().all(|e| e.preset.name != "Gone"));
+    assert!(s.errors().next().unwrap().starts_with("Could not read presets folder "));
+}

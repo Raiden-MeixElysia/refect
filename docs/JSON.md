@@ -67,7 +67,8 @@ In addition to `engine`, `preset`, `bypass`, `auto_preamp`, `auto_output`, `outp
 - `look`: saved appearance and equalizer display settings
 - `preset_list`: `{ "filter", "sort", "compact", "shown", "counts" }`, where `shown` lists each displayed item's `index` field from `library[]` in display order
 - `library[]`: includes `file`, `catalog_id`, and `preamp`
-- `preset.opened`: counter incremented when another preset is opened (saving the current preset as a copy does not increment it)
+- `library[]` entries include `revision`, an opaque string that changes when a preset's saved contents change (unsaved edits do not affect it).
+- `preset.opened`: counter incremented whenever the open preset changes, including saving a copy or saving a new preset; saving changes to the current preset and reverting do not increment it.
 
 Treat `status.json` as read-only runtime state.
 

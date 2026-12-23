@@ -3,7 +3,8 @@
 use crate::autoeq_data::AUTOEQ;
 use refect_dsp::preset::{parse_any, parse_autoeq};
 use refect_dsp::{Band, BandKind, Preset, DEFAULT_Q};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+use serde_json::Value;
 use crate::paths::write_atomic;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -55,11 +56,11 @@ pub struct Entry {
 }
 
 /// What a saved preset's file holds.
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 struct Saved<P> {
     #[serde(flatten)]
     preset: P,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     catalog_id: Option<String>,
 }
 
@@ -140,7 +141,7 @@ pub fn library_in(dir: &Path) -> Result<Library, String> {
     let mut library = Library { entries: autoeq_entries(), errors: Vec::new() };
     let files = json_files(dir).map_err(|e| format!("Could not read presets folder {}: {e}.", dir.display()))?;
     for path in files {
-        match read_saved(&path) {
+        match read_saved(&path).unwrap_or_else(|e| Err(e.to_string())) {
             Ok((preset, catalog_id)) => library.entries.push(Entry { group: Group::Saved, preset, path: Some(path), catalog_id }),
             Err(e) => {
                 let file = path.file_name().unwrap_or_default().to_string_lossy();
@@ -197,13 +198,33 @@ fn json_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn read_saved(path: &Path) -> Result<(Preset, Option<String>), String> {
+/// Reads a saved preset and its catalog id; the inner error is about what the file holds.
+pub(crate) fn read_saved(path: &Path) -> std::io::Result<Result<(Preset, Option<String>), String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(parse_saved(path, &text)),
+        Err(e) if e.kind() == ErrorKind::InvalidData => Ok(Err(e.to_string())),
+        Err(e) => Err(e),
+    }
+}
+
+fn parse_saved(path: &Path, text: &str) -> Result<(Preset, Option<String>), String> {
     let stem = path.file_stem().and_then(|stem| stem.to_str()).ok_or("the file name is not UTF-8")?;
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let preset = parse_any(&text, stem).map(normalize)?;
+    let preset = parse_any(text, stem).map(normalize)?;
     // Other formats a user copied here carry no id.
-    let id = serde_json::from_str::<Saved<serde::de::IgnoredAny>>(&text).ok().and_then(|saved| saved.catalog_id);
+    let id = match serde_json::from_str::<Value>(text).ok().and_then(|mut saved| saved.get_mut("catalog_id").map(Value::take)) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) => check_catalog_id(&id).map(|()| Some(id))?,
+        Some(_) => return Err("catalog_id must be a string".into()),
+    };
     Ok((preset, id))
+}
+
+/// Whether the online catalog may tell a preset by this id.
+pub fn check_catalog_id(id: &str) -> Result<(), String> {
+    if id.trim().is_empty() || id.len() > 512 || id.chars().any(char::is_control) {
+        return Err("a catalog id of 1 to 512 bytes without control characters is required".into());
+    }
+    Ok(())
 }
 
 /// The file of the saved preset called `name`, preferring the same letter case.

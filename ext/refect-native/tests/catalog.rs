@@ -64,7 +64,9 @@ fn a_downloaded_index_is_searched_and_its_profile_keeps_the_catalog_name() {
 fn a_failed_or_broken_download_shows_the_kept_index_and_says_so() {
     let folder = Folder::new("kept");
     folder.source(vec![(200, INDEX)]).load().unwrap();
-    for reply in [(503, ""), (200, r#"{"entries": [{"id": "c"}]}"#)] {
+    let twice = r#"{"entries": [{"id": "c", "name": "", "creator": "", "details": "", "path": ""}, {"id": "c", "name": "", "creator": "", "details": "", "path": ""}]}"#;
+    let blank = r#"{"entries": [{"id": " ", "name": "", "creator": "", "details": "", "path": ""}]}"#;
+    for reply in [(503, ""), (200, r#"{"entries": [{"id": "c"}]}"#), (200, twice), (200, blank)] {
         let loaded = folder.source(vec![reply]).load().unwrap();
         assert_eq!(loaded.profiles.len(), 2);
         let warning = loaded.warning.unwrap();

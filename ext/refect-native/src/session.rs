@@ -90,6 +90,17 @@ impl View {
     }
 }
 
+/// What decides where the playback stream should go: the output to take, the system's default, whether the stream was moved, and the outputs.
+type Choice = (String, String, bool, Vec<String>);
+
+/// Has the playback stream sit on `output`; macOS taps every app into it.
+fn relocate(snapshot: &mut Snapshot, output: Option<String>) {
+    if cfg!(target_os = "macos") {
+        snapshot.apps.iter_mut().for_each(|app| app.sink = output.clone().unwrap_or_default());
+    }
+    snapshot.playback_sink = output;
+}
+
 pub struct Session {
     pub state: State,
     pub snapshot: Snapshot,
@@ -97,6 +108,8 @@ pub struct Session {
     status: Option<Status>,
     /// The system default last followed.
     followed: String,
+    /// The choice that failed; it is tried again once any part of it changes.
+    failed: Option<Choice>,
     /// When the user last chose an output; earlier looks do not decide it.
     output_at: Option<Instant>,
     /// When the user last changed an app; earlier looks may show it as it was.
@@ -122,6 +135,7 @@ impl Session {
             audio: None,
             status: None,
             followed: String::new(),
+            failed: None,
             output_at: None,
             apps_at: None,
             kept: false,
@@ -211,7 +225,7 @@ impl Session {
                 audio.engine.set_device(output).map_err(|e| format!("Could not switch output: {e}"))?;
             }
         }
-        self.snapshot.playback_sink = Some(output.into());
+        relocate(&mut self.snapshot, Some(output.into()));
         Ok(())
     }
 
@@ -232,6 +246,7 @@ impl Session {
         self.play_into(&output)?;
         self.report("output", None);
         self.followed = self.snapshot.default_sink.clone();
+        self.failed = None;
         self.output_at = Some(Instant::now());
         self.rescan();
         Ok(())
@@ -240,6 +255,7 @@ impl Session {
     /// Follows the system's default output again from the next look on.
     pub(crate) fn follow_again(&mut self) {
         self.followed.clear();
+        self.failed = None;
     }
 
     pub(crate) fn set_app_mute(&mut self, i: usize, mute: bool) -> Result<(), String> {
@@ -283,12 +299,11 @@ impl Session {
         }
         let outdated = before(self.output_at);
         if outdated {
-            snapshot.playback_sink.clone_from(&self.snapshot.playback_sink);
+            relocate(&mut snapshot, self.snapshot.playback_sink.clone());
             self.followed.clone_from(&snapshot.default_sink);
         }
         let changed = snapshot != self.snapshot;
         self.snapshot = snapshot;
-        // An output that refused is tried again only when something changes.
         if !outdated && (changed || self.followed != self.snapshot.default_sink) {
             self.follow();
         }
@@ -299,16 +314,35 @@ impl Session {
     /// Moves to the output the system now prefers, or away from one that disappeared.
     fn follow(&mut self) {
         let current = self.state.output();
-        let changed = self.strayed(current) || self.followed != self.snapshot.default_sink;
-        let follow = self.state.settings().auto_output && changed;
-        let next = next_output(&self.snapshot, current, follow).map(str::to_owned);
-        let switched = match &next {
-            Some(next) if next != current => self.play_into(next),
-            Some(next) => self.send_to(next),
-            None => Ok(()),
+        let strayed = self.strayed(current);
+        let follow = self.state.settings().auto_output && (strayed || self.followed != self.snapshot.default_sink);
+        let Some(next) = next_output(&self.snapshot, current, follow).map(str::to_owned) else {
+            // Nothing can be tried until an output is back; a failure stays reported.
+            self.failed = None;
+            return;
         };
-        self.followed.clone_from(&self.snapshot.default_sink);
-        self.report("output", switched.err());
+        let outputs = self.snapshot.outputs.iter().map(|o| o.name.clone()).collect();
+        let choice = (next, self.snapshot.default_sink.clone(), strayed, outputs);
+        if self.failed.as_ref() == Some(&choice) {
+            return;
+        }
+        let switched = if choice.0 == current { self.send_to(&choice.0) } else { self.play_into(&choice.0) };
+        self.followed(choice, switched);
+    }
+
+    /// Records how following a choice went; a failed one stays reported until another succeeds.
+    fn followed(&mut self, choice: Choice, switched: Result<(), String>) {
+        match switched {
+            Ok(()) => {
+                self.followed.clone_from(&choice.1);
+                self.failed = None;
+                self.report("output", None);
+            }
+            Err(error) => {
+                self.failed = Some(choice);
+                self.report("output", Some(error));
+            }
+        }
     }
 
     fn check_engine(&mut self) -> bool {
@@ -317,6 +351,8 @@ impl Session {
             return false;
         }
         self.report("engine", status.as_ref().and_then(|s| s.error.clone()));
+        // An output that refused before may work with the engine as it is now.
+        self.failed = None;
         self.status = status;
         true
     }
@@ -652,6 +688,33 @@ mod tests {
     }
 
     #[test]
+    fn a_new_default_that_refused_is_tried_again_only_when_the_choice_changes() {
+        let mut s = session("refused");
+        s.look(Instant::now(), seen("speaker", Some("speaker")));
+        s.snapshot = seen("hdmi", Some("speaker")).unwrap();
+        let outputs = ["speaker", "hdmi", "usb"].map(String::from).to_vec();
+        s.followed(("hdmi".into(), "hdmi".into(), false, outputs), Err("Could not switch output: busy".into()));
+        let mut unrelated = seen("hdmi", Some("speaker")).unwrap();
+        unrelated.outputs[2].running = true;
+        s.look(Instant::now(), Ok(unrelated.clone()));
+        assert_eq!((s.output().as_str(), s.problem()), ("speaker", Some("Could not switch output: busy")));
+        s.look(Instant::now(), Ok(Snapshot { outputs: Vec::new(), ..unrelated.clone() }));
+        assert_eq!(s.problem(), Some("Could not switch output: busy"));
+        s.look(Instant::now(), Ok(unrelated));
+        assert_eq!((s.output().as_str(), s.problem()), ("hdmi", None));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apps_stay_routed_when_the_output_changes() {
+        let mut s = session("routed");
+        let app = AppStream { id: 1, name: "Player".into(), detail: String::new(), volume: 1.0, mute: false, sink: "speaker".into() };
+        s.look(Instant::now(), seen("speaker", Some("speaker")).map(|look| Snapshot { apps: vec![app], ..look }));
+        s.switch_output(1).unwrap();
+        assert_eq!(commands::status(&s)["apps"][0]["routed"], true);
+    }
+
+    #[test]
     fn a_changed_app_does_not_hide_a_new_default_output() {
         let mut s = session("app");
         let with_app = |default: &str| {
@@ -671,13 +734,13 @@ mod tests {
 
     #[test]
     fn the_first_output_opens_its_preset_unless_the_user_chose_one() {
-        for chosen in [false, true] {
-            let mut s = session(if chosen { "kept" } else { "linked" });
+        for (tag, asked, chosen) in [("linked", None, false), ("missing", Some("Nowhere"), false), ("kept", Some("Mine"), true)] {
+            let mut s = session(tag);
             s.state.save_as("Linked").unwrap();
             s.state.save_as("Mine").unwrap();
             s.state.set_autoload("speaker", Some("Linked")).unwrap();
-            if chosen {
-                commands::answer(&mut s, &json!({"cmd": "select", "name": "Mine"}));
+            if let Some(name) = asked {
+                assert_eq!(commands::answer(&mut s, &json!({"cmd": "select", "name": name}))["ok"], chosen);
             }
             s.look(Instant::now(), Err("not yet".into()));
             s.look(Instant::now(), seen("speaker", None));

@@ -4,11 +4,12 @@ use crate::running;
 use nsh_core::element::blocking;
 use nsh_core::prelude::*;
 use refect_core::paths::{cache_dir, write_atomic};
-use refect_core::presets::{autoeq_entries, normalize};
+use refect_core::presets::{autoeq_entries, check_catalog_id, normalize};
 use refect_dsp::Preset;
 use refect_dsp::preset::parse_any;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -41,6 +42,19 @@ struct Index {
     entries: Vec<Profile>,
 }
 
+/// Reads an index whose every profile can be told from the others.
+fn read_index(text: &str) -> Result<Index, String> {
+    let index: Index = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut ids = HashSet::new();
+    for Profile { id, .. } in &index.entries {
+        check_catalog_id(id)?;
+        if !ids.insert(id) {
+            return Err(format!("duplicate preset id {id}"));
+        }
+    }
+    Ok(index)
+}
+
 /// The profiles, and why they may be out of date or load slowly next time.
 #[derive(Debug)]
 pub struct Loaded {
@@ -69,19 +83,19 @@ impl Source {
     /// Downloads the index; one that cannot be used leaves the last good one in place, and is replaced by it here.
     pub fn load(&self) -> Result<Loaded, String> {
         let problem = match self.fetch("index.json") {
-            Ok(text) => match serde_json::from_str::<Index>(&text) {
+            Ok(text) => match read_index(&text) {
                 Ok(index) => {
                     let unsaved = write_atomic(&self.cache, &text).err();
                     let warning = unsaved.map(|cause| format!("Loaded preset catalog, but could not save cache: {cause}."));
                     return Ok(Loaded { profiles: index.entries, warning });
                 }
-                Err(cause) => (cause.to_string(), format!("Invalid preset catalog: {cause}.")),
+                Err(cause) => (cause.clone(), format!("Invalid preset catalog: {cause}.")),
             },
             Err(cause) => (cause.clone(), format!("Could not download preset catalog: {cause}.")),
         };
         let (cause, error) = problem;
         let kept = match std::fs::read_to_string(&self.cache) {
-            Ok(text) => serde_json::from_str::<Index>(&text).map_err(|e| e.to_string()),
+            Ok(text) => read_index(&text),
             Err(e) if e.kind() == ErrorKind::NotFound => return Err(error),
             Err(e) => Err(e.to_string()),
         };

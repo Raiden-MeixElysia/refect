@@ -8,6 +8,7 @@ use refect_core::themes;
 use refect_dsp::{Band, BandKind, Preset};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 /// The settings that only change how the window looks.
@@ -113,6 +114,13 @@ fn preview(s: &Session, command: &Value) -> Result<Value, String> {
     Ok(json!({"bands": bands(s.state.as_opened(i))}))
 }
 
+/// Tells one saved content of a preset from another.
+fn revision(preset: &Preset) -> String {
+    let mut hasher = DefaultHasher::new();
+    json!(preset).to_string().hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
 pub fn status(s: &Session) -> Value {
     let (state, snapshot) = (&s.state, &s.snapshot);
     let (settings, preset, current) = (state.settings(), state.preset(), state.current());
@@ -154,6 +162,7 @@ pub fn status(s: &Session) -> Value {
             "file": e.file(),
             "catalog_id": e.catalog_id,
             "preamp": e.preset.preamp,
+            "revision": revision(&e.preset),
             "active": current == Some(i),
             "modified": state.is_modified(i),
         })
@@ -238,12 +247,31 @@ fn find_installed(s: &Session, query: &str) -> Result<usize, String> {
     })
 }
 
-/// The preset a command names; the window also sends its file, `null` for a bundled one, as names may repeat.
+/// The preset a command names by its file, its catalog id or both, `null` when it has none, as names may repeat.
 fn chosen(s: &Session, command: &Value, listed: impl Fn(&Entry) -> bool) -> Option<Result<usize, String>> {
-    let file = command.get("file")?.as_str();
+    let given = |key: &str| match command.get(key)? {
+        Value::Null => Some(Ok(None)),
+        Value::String(text) => Some(Ok(Some(text.as_str()))),
+        _ => Some(Err(format!("{key} must be a string"))),
+    };
+    let (file, id) = (given("file").transpose(), given("catalog_id").transpose());
+    if matches!((&file, &id), (Ok(None), Ok(None))) {
+        return None;
+    }
     let name = command["name"].as_str().unwrap_or("");
-    let found = s.state.entries().iter().position(|e| listed(e) && e.file() == file && e.preset.name == name);
-    Some(found.ok_or_else(|| format!("Preset {name} is no longer available.")))
+    let find = |file: Option<Option<&str>>, id: Option<Option<&str>>| {
+        let same = |e: &Entry| e.preset.name == name && file.is_none_or(|file| e.file() == file) && id.is_none_or(|id| e.catalog_id.as_deref() == id);
+        let found: Vec<usize> = s.state.entries().iter().enumerate().filter(|(_, e)| listed(e) && same(e)).map(|(i, _)| i).collect();
+        match found[..] {
+            [i] => Ok(i),
+            [] => Err(format!("Preset {name} is no longer available.")),
+            _ => {
+                let files: Vec<&str> = found.iter().take(6).filter_map(|&i| s.state.entries()[i].file()).collect();
+                Err(format!("ambiguous preset \"{name}\": {}", files.join(", ")))
+            }
+        }
+    };
+    Some(file.and_then(|file| find(file, id?)))
 }
 
 fn find_output(s: &Session, query: &str) -> Result<usize, String> {
@@ -295,9 +323,6 @@ fn change(s: &mut Session, name: &str, command: &Value) -> Result<(), String> {
     if command["opened"].as_u64().is_some_and(|opened| opened != s.state.opened()) {
         return Err("Active preset changed, so this action was not applied.".into());
     }
-    if matches!(name, "select" | "reset" | "revert" | "preamp" | "band" | "save" | "new" | "import") {
-        s.keep_preset();
-    }
     let text = |key: &str| command[key].as_str().unwrap_or("").trim();
     let on = command["on"].as_bool();
     match name {
@@ -308,6 +333,8 @@ fn change(s: &mut Session, name: &str, command: &Value) -> Result<(), String> {
             let target = s.state.entries()[i].preset.name.clone();
             s.state.set_installed(&target, name == "install")
         }
+        // `refect-cli` sends this after it changed a file itself.
+        "rescan" if command["notify"] == true => s.state.reread(),
         "rescan" => s.state.rescan(),
         "new" => {
             match text("from") {
@@ -325,11 +352,11 @@ fn change(s: &mut Session, name: &str, command: &Value) -> Result<(), String> {
         "export" => s.state.export(Path::new(text("path"))),
         "add" => {
             let preset = Preset::deserialize(&command["preset"]).map_err(|e| format!("invalid preset: {e}"))?;
-            s.state.add_community(text("id"), &preset)
+            s.state.add_community(command["id"].as_str().unwrap_or(""), &preset)
         }
         "delete" => {
             // The files may have changed since they were read.
-            s.state.rescan()?;
+            s.state.reread()?;
             let query = text("name");
             let saved = |e: &Entry| e.group == Group::Saved && e.preset.name.eq_ignore_ascii_case(query);
             let i = match chosen(s, command, |e| e.group == Group::Saved) {
@@ -362,7 +389,7 @@ fn change(s: &mut Session, name: &str, command: &Value) -> Result<(), String> {
             }
             let linked = if command["off"] == true {
                 None
-            } else if query.eq_ignore_ascii_case("flat") {
+            } else if query.eq_ignore_ascii_case("flat") && !s.state.entries().iter().any(|e| s.state.is_installed(e) && e.preset.name.eq_ignore_ascii_case(query)) {
                 Some("Flat".to_string())
             } else {
                 let i = find_installed(s, query)?;
@@ -429,10 +456,14 @@ pub fn answer(s: &mut Session, command: &Value) -> Value {
         "status" => Ok(status(s)),
         "catalog" => Ok(catalog(s)),
         "preview" => preview(s, command),
-        name => change(s, name, command).map(|()| {
+        name => {
+            let done = change(s, name, command);
+            if done.is_ok() && matches!(name, "select" | "reset" | "revert" | "preamp" | "band" | "save" | "new" | "import") {
+                s.keep_preset();
+            }
             s.check_state();
-            status(s)
-        }),
+            done.map(|()| status(s))
+        }
     };
     match data {
         Ok(data) => json!({"ok": true, "data": data}),

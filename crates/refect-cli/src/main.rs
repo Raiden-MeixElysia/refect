@@ -1,12 +1,8 @@
 //! `refect-cli`: control a running Refect through its local socket, and create, import,
 //! inspect, export or delete saved presets offline.
 
-#[path = "../../../app/src/autoeq_data.rs"]
-mod autoeq_data;
-#[path = "../../../app/src/presets.rs"]
-mod presets;
-
-use presets::{Entry, Group};
+use refect_core::presets::{self, Entry, Group};
+use refect_core::settings::Settings;
 use refect_dsp::preset::{parse_any, to_easyeffects};
 use refect_dsp::{Band, BandKind, Preset, DEFAULT_Q};
 use serde_json::{json, Value};
@@ -318,7 +314,7 @@ fn write_new_preset(mut preset: Preset) -> Result<(String, PathBuf), String> {
     }
     preset.name = name.clone();
     let preset = presets::normalize(preset);
-    if let Some(other) = presets::load_library()
+    if let Some(other) = library()?
         .into_iter()
         .find(|e| e.group != Group::Saved && e.preset.name.eq_ignore_ascii_case(&preset.name))
     {
@@ -493,22 +489,17 @@ fn launch_refect() -> Result<(Value, String), String> {
     Err("started Refect but its control socket did not answer within 8 seconds".into())
 }
 
-fn installed_set() -> std::collections::BTreeSet<String> {
-    // Must match the app: ~/.config/refect/settings.json (or $XDG_CONFIG_HOME/refect/settings.json).
-    let path = match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        Some(dir) => PathBuf::from(dir).join("refect/settings.json"),
-        None => match std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-            Some(home) => PathBuf::from(home).join(".config/refect/settings.json"),
-            None => return std::collections::BTreeSet::new(),
-        },
-    };
-    let Ok(text) = std::fs::read_to_string(path) else { return std::collections::BTreeSet::new() };
-    let Ok(value) = serde_json::from_str::<Value>(&text) else { return std::collections::BTreeSet::new() };
-    value
-        .get("installed_presets")
-        .and_then(Value::as_array)
-        .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-        .unwrap_or_default()
+/// The preset library; files that could not be read are named on stderr.
+fn library() -> Result<Vec<Entry>, String> {
+    let library = presets::load_library()?;
+    for error in &library.errors {
+        eprintln!("{error}");
+    }
+    Ok(library.entries)
+}
+
+fn installed_set() -> Result<std::collections::BTreeSet<String>, String> {
+    Ok(Settings::load(&refect_core::paths::config_dir()?.join("settings.json"))?.installed)
 }
 
 fn main() {
@@ -533,8 +524,8 @@ fn main() {
             let data = match rpc(json!({"cmd": "status"})) {
                 Ok(status) => json!({"presets": status["library"]}),
                 Err(_) => {
-                    let installed = installed_set();
-                    let list: Vec<Value> = presets::load_library()
+                    let installed = installed_set()?;
+                    let list: Vec<Value> = library()?
                         .into_iter()
                         .enumerate()
                         .filter(|(_, e)| e.group == Group::Saved || installed.contains(&e.preset.name))
@@ -845,7 +836,7 @@ fn main() {
         }
         "show" => {
             let name = rest.first().ok_or("usage: refect-cli show <name>")?;
-            let entries = presets::load_library();
+            let entries = library()?;
             let entry = find_entry(&entries, name)?;
             let value = serde_json::to_value(&entry.preset).map_err(|e| e.to_string())?;
             let human = serde_json::to_string_pretty(&entry.preset).map_err(|e| e.to_string())?;
@@ -855,7 +846,7 @@ fn main() {
             let name = rest.first().ok_or("usage: refect-cli export <name> <file> [--raw]")?;
             let file = rest.get(1).ok_or("usage: refect-cli export <name> <file> [--raw]")?;
             let raw = rest.iter().any(|a| a == "--raw");
-            let entries = presets::load_library();
+            let entries = library()?;
             let entry = find_entry(&entries, name)?;
             let text = if raw {
                 serde_json::to_string_pretty(&entry.preset).map_err(|e| e.to_string())? + "\n"

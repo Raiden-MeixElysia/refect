@@ -481,7 +481,7 @@ pub fn handle(s: &mut Refect, cmd: Value, tx: &mut Tx) -> Value {
                 preset.name = name;
                 let preset = presets::normalize(preset);
                 presets::save_preset(&preset)?;
-                s.entries = presets::load_library();
+                s.entries = crate::load_entries();
                 let i = s
                     .entries
                     .iter()

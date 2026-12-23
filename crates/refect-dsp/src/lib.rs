@@ -9,6 +9,8 @@ use std::f32::consts::PI;
 /// Upper bound on bands per preset.
 pub const MAX_BANDS: usize = 16;
 pub const DEFAULT_Q: f32 = 0.707;
+/// The rate the engine runs at and responses are drawn for.
+pub const SAMPLE_RATE: u32 = 48_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BandKind {

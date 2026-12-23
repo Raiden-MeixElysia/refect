@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Download the bundled AutoEQ parametric presets (oratory1990 measurements) into
-app/assets/autoeq/ and regenerate app/src/autoeq_data.rs.
+crates/refect-core/assets/autoeq/ and regenerate crates/refect-core/src/autoeq_data.rs.
 
     python3 scripts/fetch_autoeq.py
 """
@@ -10,8 +10,8 @@ import urllib.parse
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT_DIR = os.path.join(ROOT, "app", "assets", "autoeq")
-INDEX_RS = os.path.join(ROOT, "app", "src", "autoeq_data.rs")
+OUT_DIR = os.path.join(ROOT, "crates", "refect-core", "assets", "autoeq")
+INDEX_RS = os.path.join(ROOT, "crates", "refect-core", "src", "autoeq_data.rs")
 
 BASE = "https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results/oratory1990/{cat}/{name}/{name}%20ParametricEQ.txt"
 
@@ -56,7 +56,7 @@ def main() -> None:
         if "Preamp:" not in text or "Filter 1:" not in text:
             raise SystemExit(f"unexpected content from {url}")
         rel = f"assets/autoeq/{slug(name)}.txt"
-        with open(os.path.join(ROOT, "app", rel), "w", encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "crates", "refect-core", rel), "w", encoding="utf-8") as f:
             f.write(text)
         rows.append((name, rel))
         print("saved", rel)

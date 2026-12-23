@@ -22,6 +22,9 @@
 | A12 | `ely` 限制 L4：动画期间不逐帧写 signal | 曲线与频谱的驱动方式在 P3 测定，T5 定型 |
 | A13 | 组件库的 Mac 与 Omarchy 测试机需在远端写文件，与「只在项目目录下工作」冲突 | 不使用；macOS 与 Linux 由 fork 的 GitHub Actions 构建和测试，需实机授权的项目标 `[!]` |
 | A10 | 用户允许至多 5 个 agent，同时要求逐条过审 | 并行只发生在同一条任务内，各 agent 文件不重叠；条目之间串行 |
+| A15 | 文档写预设在 `$XDG_CONFIG_HOME/refect/presets`，旧代码固定用 `~/.config` | 以文档为准；Windows 用 `%APPDATA%\refect` 与 `%LOCALAPPDATA%\refect`；macOS 与 Linux 同路径 |
+| A16 | 旧 `app/` 依赖 PipeWire，本机不能编译 | T2 只改其调用点，未编译验证；T12 删除 |
+| A17 | 设备选择、每应用音量依赖引擎类型；在线目录、更新、`appearance` 各有条目 | 不进 T2，分别归 T3a、T6、T11、T4 |
 
 ## 清单
 
@@ -42,7 +45,12 @@
 ### 1 架构与进程
 
 - [x] T1 工程骨架：submodule、`nsh.json`、中性主题、`ext/refect-native`、`agents.md`；Windows 窗口能启动
-- [ ] T2 核心状态机：从 `app/src/main.rs` 提取预设、草稿、旁路、自动前级、自动加载、设置持久化到无界面 crate，路径跨平台
+- [!] T2 核心状态机：从 `app/src/main.rs` 提取预设、草稿、旁路、自动前级、自动加载、设置持久化到无界面 crate，路径跨平台
+  - 三轮复审未过；28 项测试通过，未解决的 3 条都未修：
+  - `state.rs` `open_saved`：预设目录可写但不可列举时，`save_changes` 写盘成功，内存却退回旧值，并返回成功
+  - `state.rs` `delete`：目录可删但不可列举时，文件已删，预设仍留在列表
+  - `state.rs` `set_output`：`Desk` 与 `desk` 并存时，关联 `desk` 会打开排在前面的 `Desk`
+  - 旧 `app/` 的调用点未编译验证（A16）
 
 ### 2 音频引擎
 

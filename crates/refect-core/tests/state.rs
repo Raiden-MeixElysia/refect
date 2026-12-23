@@ -1,0 +1,303 @@
+use refect_core::presets::Group;
+use refect_core::settings::{Accent, PresetFilter, PresetSort, Settings, ThemeMode};
+use refect_core::state::State;
+use refect_dsp::BandKind;
+use std::path::PathBuf;
+
+const HD600: &str = "Sennheiser HD 600";
+const K371: &str = "AKG K371";
+
+fn folder(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    dir
+}
+
+fn index(s: &State, name: &str) -> usize {
+    s.entries().iter().position(|e| e.preset.name == name).unwrap()
+}
+
+fn open(s: &mut State, name: &str) {
+    let i = index(s, name);
+    s.select(i);
+}
+
+#[test]
+fn drafts_stay_with_their_preset_and_revert_one_at_a_time() {
+    let mut s = State::open(folder("state-drafts"));
+    open(&mut s, HD600);
+    let original = s.preset().clone();
+    s.edit_band(0, |b| b.gain = 1.0);
+    open(&mut s, K371);
+    let (hd, akg) = (index(&s, HD600), index(&s, K371));
+    assert!(s.is_modified(hd) && !s.is_modified(akg));
+    s.select(hd);
+    assert_eq!(s.preset().bands[0].gain, 1.0);
+    s.revert(hd);
+    assert_eq!(*s.preset(), original);
+    assert!(!s.is_modified(hd));
+}
+
+#[test]
+fn a_cancelled_new_preset_returns_to_the_edited_one() {
+    let mut s = State::open(folder("state-cancel"));
+    open(&mut s, HD600);
+    s.edit_band(0, |b| b.gain = 1.0);
+    let before = s.preset().clone();
+    s.start_new();
+    assert!(s.is_creating() && s.current().is_none());
+    assert!(s.preset().bands.iter().all(|b| b.gain == 0.0));
+    s.start_copy();
+    assert_eq!(s.preset().bands, before.bands);
+    s.cancel_new();
+    assert_eq!(*s.preset(), before);
+    assert_eq!(s.current(), Some(index(&s, HD600)));
+}
+
+#[test]
+fn saving_a_new_preset_opens_it_and_keeps_the_previous_edits() {
+    let mut s = State::open(folder("state-save"));
+    open(&mut s, HD600);
+    s.edit_band(0, |b| b.gain = 1.0);
+    s.start_new();
+    s.edit_band(0, |b| b.gain = 4.0);
+    assert_eq!(s.save_as("  ").unwrap_err(), "Give your preset a name first.");
+    assert!(s.save_as("sennheiser hd 600").unwrap_err().contains("AutoEQ"));
+    s.save_as("Desk").unwrap();
+    assert!(!s.is_creating());
+    assert_eq!(s.current(), Some(index(&s, "Desk")));
+    assert_eq!(s.preset().bands[0].gain, 4.0);
+    assert!(s.is_modified(index(&s, HD600)));
+}
+
+#[test]
+fn changes_save_to_disk_and_deleting_another_preset_keeps_the_open_one() {
+    let dir = folder("state-delete");
+    let mut s = State::open(dir.clone());
+    for name in ["Alpha", "Beta"] {
+        s.start_new();
+        s.save_as(name).unwrap();
+    }
+    s.edit_band(0, |b| b.gain = 2.0);
+    s.save_changes().unwrap();
+    s.edit_band(1, |b| b.gain = 3.0);
+    s.set_autoload("speaker", Some("Alpha")).unwrap();
+    s.delete(index(&s, "Alpha")).unwrap();
+    assert_eq!(s.current(), Some(index(&s, "Beta")));
+    assert_eq!(s.preset().bands[1].gain, 3.0);
+    assert!(s.settings().autoload.is_empty());
+    let reopened = State::open(dir);
+    let beta = &reopened.entries()[index(&reopened, "Beta")].preset;
+    assert_eq!((beta.bands[0].gain, beta.bands[1].gain), (2.0, 0.0));
+    s.delete(index(&s, "Beta")).unwrap();
+    assert_eq!((s.current(), s.preset().name.as_str()), (None, "Flat"));
+}
+
+#[test]
+fn the_preamp_guard_follows_edits_until_the_preamp_is_set_by_hand() {
+    let mut s = State::open(folder("state-preamp"));
+    s.set_auto_preamp(true).unwrap();
+    open(&mut s, HD600);
+    assert!((-8.0..-5.0).contains(&s.preset().preamp), "{}", s.preset().preamp);
+    assert!(!s.is_modified(index(&s, HD600)));
+    let trimmed = s.preset().preamp;
+    s.edit_band(0, |b| b.gain = 12.0);
+    assert!(s.preset().preamp < trimmed);
+    s.set_preamp(1.0).unwrap();
+    assert!(!s.settings().auto_preamp);
+    assert_eq!(s.preset().preamp, 1.0);
+}
+
+#[test]
+fn a_band_turned_back_on_keeps_its_type_and_wild_values_are_clamped() {
+    let mut s = State::open(folder("state-band"));
+    s.edit_band(5, |b| b.kind = BandKind::HighShelf);
+    s.set_band_on(5, false);
+    assert_eq!(s.preset().bands[5].kind, BandKind::Off);
+    s.set_band_on(5, true);
+    assert_eq!(s.preset().bands[5].kind, BandKind::HighShelf);
+    s.edit_band(0, |b| (b.freq, b.gain, b.q) = (f32::NAN, 90.0, 0.0));
+    let band = s.preset().bands[0];
+    assert_eq!((band.freq, band.gain, band.q), (1000.0, 24.0, 0.1));
+}
+
+#[test]
+fn an_output_opens_its_linked_preset_and_reports_a_missing_one() {
+    let mut s = State::open(folder("state-autoload"));
+    s.set_installed(HD600, true).unwrap();
+    s.set_autoload("speaker", Some(HD600)).unwrap();
+    s.set_autoload("hdmi", Some("Flat")).unwrap();
+    s.set_autoload("usb", Some("Gone")).unwrap();
+    s.set_output("speaker").unwrap();
+    assert_eq!(s.preset().name, HD600);
+    s.set_output("hdmi").unwrap();
+    assert_eq!(s.preset().name, "Flat");
+    assert_eq!(s.set_output("usb").unwrap_err(), "Could not find preset Gone for usb.");
+    s.set_installed(HD600, false).unwrap();
+    assert!(!s.settings().autoload.contains_key("speaker"));
+}
+
+#[test]
+fn the_list_shows_installed_presets_in_the_chosen_order() {
+    let mut s = State::open(folder("state-list"));
+    assert!(s.listed(Group::AutoEq, "").is_empty());
+    s.set_installed(HD600, true).unwrap();
+    s.set_installed(K371, true).unwrap();
+    let (hd, akg) = (index(&s, HD600), index(&s, K371));
+    assert_eq!(s.listed(Group::AutoEq, ""), [hd, akg]);
+    s.change_settings(|p| p.preset_sort = PresetSort::Name).unwrap();
+    assert_eq!(s.listed(Group::AutoEq, ""), [akg, hd]);
+    assert_eq!(s.listed(Group::AutoEq, " senn "), [hd]);
+    s.select(akg);
+    s.change_settings(|p| p.preset_filter = PresetFilter::InUse).unwrap();
+    assert_eq!(s.listed(Group::AutoEq, ""), [akg]);
+    assert_eq!(s.filter_count(PresetFilter::All), 2);
+}
+
+#[test]
+fn settings_written_by_the_previous_app_load_and_survive_a_restart() {
+    let dir = folder("state-settings");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("settings.json"), r#"{"accent":"teal","auto_output":false,"auto_preamp":true,"autoload":{"speaker":"AKG K371"},"corner":"round","fill_curve":false,"font":"mono","installed_presets":["AKG K371"],"preset_compact":false,"preset_filter":"autoeq","preset_sort":"preamp","show_grid":false,"show_preamp":false,"show_spectrum":false,"sidebar_animation":false,"sidebar_pinned":false,"text_size":"large","theme":"omarchy","theme_pack":"nord","user_scale":1.25,"viz":"mirror"}"#).unwrap();
+    let mut s = State::open(dir.clone());
+    assert_eq!(s.errors().count(), 0);
+    assert_eq!((s.settings().theme, s.settings().accent, s.settings().user_scale), (ThemeMode::Omarchy, Accent::Teal, 1.25));
+    s.change_settings(Settings::reset_look).unwrap();
+    let reopened = State::open(dir);
+    assert_eq!(reopened.settings(), s.settings());
+    assert_eq!(reopened.settings().theme, ThemeMode::System);
+    assert_eq!(reopened.settings().preset_filter, PresetFilter::AutoEq);
+    assert!(reopened.settings().installed.contains(K371));
+}
+
+#[test]
+fn a_broken_settings_file_is_reported_and_never_overwritten() {
+    let dir = folder("state-broken");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("settings.json");
+    std::fs::write(&path, r#"{"theme":"purple"}"#).unwrap();
+    let mut s = State::open(dir);
+    assert!(s.errors().next().unwrap().starts_with("Invalid settings in "));
+    for _ in 0..2 {
+        assert!(s.set_installed(HD600, true).is_err(), "a retry must fail as well");
+    }
+    assert!(s.settings().installed.is_empty());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"theme":"purple"}"#);
+    s.save_as("Desk").unwrap();
+    s.delete(index(&s, "Desk")).unwrap();
+}
+
+#[test]
+fn settings_that_are_not_an_object_are_rejected() {
+    let dir = folder("state-array");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("settings.json"), "[]").unwrap();
+    assert!(State::open(dir).errors().next().unwrap().starts_with("Invalid settings in "));
+}
+
+#[test]
+fn a_saved_file_broken_while_open_is_rewritten_in_place_or_deleted() {
+    let dir = folder("state-corrupt");
+    let mut s = State::open(dir.clone());
+    s.save_as("Desk").unwrap();
+    let file = dir.join("presets").join("desk.json");
+    std::fs::write(&file, "{ broken").unwrap();
+    s.edit_band(0, |b| b.gain = 2.0);
+    s.save_changes().unwrap();
+    assert_eq!(std::fs::read_dir(dir.join("presets")).unwrap().count(), 1);
+    assert_eq!(s.preset().bands[0].gain, 2.0);
+    std::fs::write(&file, "{ broken").unwrap();
+    s.delete(index(&s, "Desk")).unwrap();
+    assert!(!file.exists());
+}
+
+#[test]
+fn reverting_during_a_new_preset_holds_after_cancel() {
+    let mut s = State::open(folder("state-revert-origin"));
+    open(&mut s, HD600);
+    let original = s.preset().clone();
+    s.edit_band(0, |b| b.gain = 1.0);
+    s.start_new();
+    s.revert(index(&s, HD600));
+    s.cancel_new();
+    assert_eq!(*s.preset(), original);
+}
+
+#[test]
+fn blank_autoload_links_are_not_stored() {
+    let mut s = State::open(folder("state-blank-link"));
+    s.set_autoload("", Some(HD600)).unwrap();
+    assert!(s.settings().autoload.is_empty());
+    s.set_autoload("speaker", Some(HD600)).unwrap();
+    s.set_autoload("speaker", Some("  ")).unwrap();
+    assert!(s.settings().autoload.is_empty());
+}
+
+#[test]
+fn presets_that_share_a_name_keep_their_own_file_edits_and_links() {
+    let dir = folder("state-same-name");
+    let mut s = State::open(dir.clone());
+    s.save_as("Desk").unwrap();
+    let presets = dir.join("presets");
+    std::fs::copy(presets.join("desk.json"), presets.join("other.json")).unwrap();
+    s.rescan();
+    let first = s.current().unwrap();
+    s.edit_band(0, |b| b.gain = 1.0);
+    s.select(first + 1);
+    assert!(s.is_modified(first) && !s.is_modified(first + 1));
+    s.rescan();
+    assert_eq!(s.current(), Some(first + 1));
+    s.edit_band(0, |b| b.gain = 5.0);
+    s.save_changes().unwrap();
+    assert_eq!(s.current(), Some(first + 1));
+    assert_eq!(s.entries()[first].preset.bands[0].gain, 0.0);
+    s.set_autoload("speaker", Some("Desk")).unwrap();
+    s.delete(first).unwrap();
+    assert!(s.settings().autoload.contains_key("speaker"));
+    s.delete(first).unwrap();
+    assert!(s.settings().autoload.is_empty());
+}
+
+#[test]
+fn a_preset_that_cannot_be_deleted_keeps_its_link() {
+    let dir = folder("state-undeletable");
+    let mut s = State::open(dir.clone());
+    s.save_as("Desk").unwrap();
+    s.set_autoload("speaker", Some("Desk")).unwrap();
+    let file = dir.join("presets").join("desk.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(s.delete(index(&s, "Desk")).unwrap_err().starts_with("Could not delete \"Desk\": "));
+    assert!(s.settings().autoload.contains_key("speaker"));
+}
+
+#[test]
+fn a_deleted_preset_whose_links_cannot_be_saved_says_so_and_leaves_the_list() {
+    let dir = folder("state-links-kept");
+    let mut s = State::open(dir.clone());
+    s.save_as("Desk").unwrap();
+    s.set_autoload("speaker", Some("Desk")).unwrap();
+    std::fs::remove_file(dir.join("settings.json")).unwrap();
+    std::fs::create_dir(dir.join("settings.json")).unwrap();
+    let error = s.delete(index(&s, "Desk")).unwrap_err();
+    assert!(error.starts_with("Deleted preset Desk, but could not clear output links. Could not save settings to "), "{error}");
+    assert!(s.entries().iter().all(|e| e.preset.name != "Desk"));
+    assert_eq!(s.current(), None);
+}
+
+#[test]
+fn an_unreadable_folder_keeps_the_open_preset_and_its_edits() {
+    let dir = folder("state-unreadable");
+    let mut s = State::open(dir.clone());
+    s.save_as("Desk").unwrap();
+    s.edit_band(0, |b| b.gain = 3.0);
+    std::fs::remove_dir_all(dir.join("presets")).unwrap();
+    std::fs::write(dir.join("presets"), "").unwrap();
+    s.rescan();
+    assert_eq!(s.current(), Some(index(&s, "Desk")));
+    assert!(s.errors().next().unwrap().starts_with("Could not read presets folder "));
+    assert!(s.save_changes().unwrap_err().starts_with("Could not save changes: "));
+    assert_eq!(s.preset().bands[0].gain, 3.0);
+}

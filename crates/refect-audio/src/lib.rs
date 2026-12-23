@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize,
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-pub const SAMPLE_RATE: u32 = 48_000;
+pub use refect_dsp::SAMPLE_RATE;
 pub const CHANNELS: usize = 2;
 pub const SINK_NAME: &str = "refect";
 /// Number of bars in the output spectrum visualizer.

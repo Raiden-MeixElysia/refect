@@ -1,9 +1,7 @@
 //! Refect's equalizer math and presets, as the `refect-native` module its TSX imports.
 
 use nsh_core::prelude::*;
-use refect_dsp::{Band, BandKind, Preset, response};
-
-const SAMPLE_RATE: f32 = 48_000.0;
+use refect_dsp::{Band, BandKind, Preset, SAMPLE_RATE, response};
 
 /// Reads frequency, gain, Q and kind index per band, and rejects a partial band or an unknown kind.
 fn read_bands(values: &[f64]) -> Result<Vec<Band>, String> {
@@ -32,7 +30,7 @@ impl Equalizer {
     pub fn response(preamp: f64, bands: Vec<f64>, freqs: Vec<f64>) -> Result<Vec<f64>, String> {
         let preset = Preset { name: String::new(), preamp: preamp as f32, bands: read_bands(&bands)? };
         let freqs: Vec<f32> = freqs.iter().map(|&f| f as f32).collect();
-        Ok(response(&preset, &freqs, SAMPLE_RATE).into_iter().map(f64::from).collect())
+        Ok(response(&preset, &freqs, SAMPLE_RATE as f32).into_iter().map(f64::from).collect())
     }
 }
 

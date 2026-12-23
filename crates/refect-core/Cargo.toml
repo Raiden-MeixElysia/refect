@@ -1,0 +1,11 @@
+[package]
+name = "refect-core"
+description = "Refect's preset library, settings and equalizer state, without an interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+refect-dsp = { path = "../refect-dsp" }
+serde = { workspace = true }
+serde_json = { workspace = true }

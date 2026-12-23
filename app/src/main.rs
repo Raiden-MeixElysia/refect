@@ -4,11 +4,9 @@
 //! response curve above ten gain faders, a band inspector and a status bar. The DSP and the
 //! PipeWire engine live in their own crates so the interface only edits a `Preset`.
 
-mod autoeq_data;
 mod ctl;
 mod icons;
 mod prefs;
-mod presets;
 mod theme_data;
 mod updates;
 mod view;
@@ -16,7 +14,7 @@ mod view;
 use prefs::{
     Accent, CornerStyle, Omarchy, Prefs, PresetFilter, PresetSort, TextSize, ThemeMode, UiFont, VizStyle,
 };
-use presets::{flat, Entry, Group, BANDS};
+use refect_core::presets::{self, flat, Entry, Group, BANDS};
 use refect_audio::system::{self, AppStream, OutputDevice};
 use refect_audio::{Handle, Status, SINK_NAME, SPECTRUM_BARS};
 use refect_dsp::{response, Band, BandKind, Preset};
@@ -254,6 +252,20 @@ const ONLINE_CATALOG_BASE: &str =
     "https://raw.githubusercontent.com/wixisse/refect/main/catalog/opra";
 const ONLINE_CATALOG_URL: &str = "https://raw.githubusercontent.com/wixisse/refect/main/catalog/opra/index.json";
 
+/// The preset library; whatever could not be read is named on stderr.
+pub(crate) fn load_entries() -> Vec<Entry> {
+    match presets::load_library() {
+        Ok(library) => {
+            library.errors.iter().for_each(|error| eprintln!("{error}"));
+            library.entries
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            presets::autoeq_entries()
+        }
+    }
+}
+
 fn online_catalog_cache_path() -> std::path::PathBuf {
     let cache = std::env::var_os("XDG_CACHE_HOME")
         .map(std::path::PathBuf::from)
@@ -344,7 +356,7 @@ fn poll_online_catalog(s: &mut Refect, tx: &mut Tx) -> bool {
                 if !s.entries.iter().any(|entry| entry.preset.name.eq_ignore_ascii_case(&expected_name)) {
                     match presets::save_preset(&preset) {
                         Ok(_) => {
-                            s.entries = presets::load_library();
+                            s.entries = load_entries();
                             s.online_catalog_error = None;
                         }
                         Err(error) => s.online_catalog_error = Some(format!("Could not save preset: {error}")),
@@ -407,7 +419,7 @@ fn poll_updates(s: &mut Refect, tx: &mut Tx) -> bool {
 impl Refect {
     /// Build the interface state. With `audio`, the engine starts and claims the default sink.
     pub fn new(audio: bool) -> Refect {
-        let entries = presets::load_library();
+        let entries = load_entries();
         let preset = flat("Flat");
         let current = None;
         let mut s = Refect {
@@ -812,7 +824,7 @@ impl Refect {
                     self.preset = flat("Flat");
                     self.after_preset_change();
                 }
-                self.entries = presets::load_library();
+                self.entries = load_entries();
                 self.save_prefs();
                 self.online_catalog_error = None;
             }
@@ -1244,7 +1256,7 @@ impl Refect {
         let preset = presets::normalize(preset);
         match presets::save_preset(&preset) {
             Ok(_) => {
-                self.entries = presets::load_library();
+                self.entries = load_entries();
                 let found = self.entries.iter().position(|e| {
                     e.group == presets::Group::Saved && e.preset.name.eq_ignore_ascii_case(&preset.name)
                 });
@@ -1275,7 +1287,7 @@ impl Refect {
         match presets::save_preset(&preset) {
             Ok(_) => {
                 self.drafts.remove(&Self::entry_key(&entry));
-                self.entries = presets::load_library();
+                self.entries = load_entries();
                 if let Some(j) = self
                     .entries
                     .iter()
@@ -1299,7 +1311,7 @@ impl Refect {
         match presets::delete_saved(&entry.preset.name) {
             Ok(_) => {
                 self.drafts.remove(&Self::entry_key(&entry));
-                self.entries = presets::load_library();
+                self.entries = load_entries();
                 if self.autoload.values().any(|p| p.eq_ignore_ascii_case(&entry.preset.name)) {
                     self.autoload.retain(|_, p| !p.eq_ignore_ascii_case(&entry.preset.name));
                     self.save_prefs();
@@ -1655,7 +1667,7 @@ impl Refect {
     /// Re-read the built-in list and the preset folders, keeping the current preset selected.
     pub fn rescan(&mut self, tx: &mut Tx) {
         let prior = self.current.and_then(|i| self.entries.get(i)).map(|e| (e.group, e.preset.name.clone()));
-        self.entries = presets::load_library();
+        self.entries = load_entries();
         self.current = prior.and_then(|(group, name)| {
             self.entries.iter().position(|e| e.group == group && e.preset.name == name)
         });
@@ -3245,7 +3257,7 @@ mod tests {
         assert!(rt.find("title-reset").is_some());
         click(&mut rt, "title-save");
         assert!(!rt.state.is_modified(), "save changes clears the edited flag");
-        let reloaded = presets::saved_entries()
+        let reloaded = load_entries()
             .into_iter()
             .find(|e| e.preset.name == name)
             .expect("saved file updated");

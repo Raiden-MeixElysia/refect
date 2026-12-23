@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 rune = { workspace = true, features = ["native-file-dialog"] }
+refect-core = { path = "../crates/refect-core" }
 refect-dsp = { path = "../crates/refect-dsp" }
 refect-audio = { path = "../crates/refect-audio" }
 serde_json = { workspace = true }

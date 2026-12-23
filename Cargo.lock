@@ -3126,6 +3126,7 @@ name = "refect"
 version = "0.1.2"
 dependencies = [
  "refect-audio",
+ "refect-core",
  "refect-dsp",
  "rune",
  "serde",
@@ -3147,7 +3148,17 @@ dependencies = [
 name = "refect-cli"
 version = "0.1.2"
 dependencies = [
+ "refect-core",
  "refect-dsp",
+ "serde_json",
+]
+
+[[package]]
+name = "refect-core"
+version = "0.1.2"
+dependencies = [
+ "refect-dsp",
+ "serde",
  "serde_json",
 ]
 

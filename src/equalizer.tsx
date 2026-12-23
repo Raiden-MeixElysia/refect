@@ -4,6 +4,8 @@ import { DropdownMenu, Fader, Knob, VolumeControl } from "ely/ui";
 import { copy, KINDS } from "./copy";
 import { Curve } from "./curve";
 import { hertz, shortHertz, signed } from "./format";
+import { Library } from "./library";
+import { advanced, endNaming, Naming, PresetActions, Sidebar } from "./presets";
 import { appKey, editBand, failed, refused, setApp, setBypass, setOutput, setPreamp, settled, status } from "./session";
 import type { App, Band, Output, Status } from "./session";
 
@@ -37,9 +39,17 @@ function OutputMenu(props: { outputs: Output[] }) {
 
 function Header(props: { status: Status }) {
   const any = computed(() => props.status.outputs.length > 0);
+  const creating = computed(() => props.status.creating);
   return (
-    <View class="flex-row items-center gap-9">
-      <Text class="flex-1 text-4xl leading-[48px] font-bold text-foreground truncate">{props.status.preset.name}</Text>
+    <View class="group h-24 flex-row items-start gap-9">
+      {creating() ? (
+        <Naming status={props.status} />
+      ) : (
+        <View class="flex-1 gap-3">
+          <Text class="text-4xl leading-[48px] font-bold text-foreground truncate">{props.status.preset.name}</Text>
+          <PresetActions status={props.status} />
+        </View>
+      )}
       {any() ? [failed("output")].map(() => <OutputMenu outputs={props.status.outputs} />) : <Text class="text-sm text-muted-foreground">{copy.outputsEmpty}</Text>}
       <View class="w-56">
         <BypassToggle name="Refect" checked={!props.status.bypass} onChange={(e) => setBypass(!e.active)} />
@@ -174,20 +184,38 @@ function Problems(props: { text: string }) {
 /** The equalizer: its response, its bands, where it plays and what it equalizes. */
 export function EqualizerScreen() {
   const selected = signal(1);
+  const browsing = signal(false);
+  const creating = computed(() => status()?.creating === true);
+  /** A new preset is only named and given a start until the user asks for its bands. */
+  const plain = computed(() => creating() && !advanced());
+  effect(() => {
+    if (!creating()) endNaming();
+  });
   const ready = computed(() => status() !== null);
   const now = () => status()!;
   const problems = computed(() => [...new Set([status()?.error, ...Object.values(refused())])].filter(Boolean).join("\n"));
   return (
     <View class="flex-1">
       {ready() ? (
-        <View class="flex-1 p-12 gap-12">
-          <Header status={now()} />
-          <View class="flex-1 flex-row gap-12">
-            <Curve selected={selected()} onSelect={(index) => selected.set(index)} />
-            <Apps status={now()} />
+        <View class="flex-1 flex-row">
+          <Sidebar status={now()} onBrowse={() => browsing.set(true)} onOpen={() => browsing.set(false)} />
+          <View class="flex-1 p-12 gap-12">
+            {browsing() ? (
+              <Library status={now()} onBack={() => browsing.set(false)} />
+            ) : (
+              <View class="flex-1 gap-12">
+                <Header status={now()} />
+                {!plain() && (
+                  <View class="flex-1 flex-row gap-12">
+                    <Curve selected={selected()} onSelect={(index) => selected.set(index)} />
+                    <Apps status={now()} />
+                  </View>
+                )}
+                {!plain() && <Controls status={now()} selected={selected()} onSelect={(index) => selected.set(index)} />}
+              </View>
+            )}
+            {problems() !== "" && <Problems text={problems()} />}
           </View>
-          <Controls status={now()} selected={selected()} onSelect={(index) => selected.set(index)} />
-          {problems() !== "" && <Problems text={problems()} />}
         </View>
       ) : (
         <View class="flex-1 items-center justify-center">

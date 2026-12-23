@@ -3,6 +3,7 @@
 use crate::autoeq_data::AUTOEQ;
 use refect_dsp::preset::{parse_any, parse_autoeq};
 use refect_dsp::{Band, BandKind, Preset, DEFAULT_Q};
+use serde::{Deserialize, Serialize};
 use crate::paths::write_atomic;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -49,6 +50,24 @@ pub struct Entry {
     pub preset: Preset,
     /// The file a saved preset came from; bundled presets have none.
     pub path: Option<PathBuf>,
+    /// The online catalog's id, while the file is the one installed from there.
+    pub catalog_id: Option<String>,
+}
+
+/// What a saved preset's file holds.
+#[derive(Serialize, Deserialize)]
+struct Saved<P> {
+    #[serde(flatten)]
+    preset: P,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    catalog_id: Option<String>,
+}
+
+impl Entry {
+    /// The name of the file a saved preset is in.
+    pub fn file(&self) -> Option<&str> {
+        self.path.as_deref()?.file_name()?.to_str()
+    }
 }
 
 /// A flat response with the ten bands parked on the nominal frequencies.
@@ -106,7 +125,7 @@ pub fn autoeq_entries() -> Vec<Entry> {
     AUTOEQ
         .iter()
         .filter_map(|(name, text)| parse_autoeq(text, name).ok())
-        .map(|p| Entry { group: Group::AutoEq, preset: normalize(p), path: None })
+        .map(|p| Entry { group: Group::AutoEq, preset: normalize(p), path: None, catalog_id: None })
         .collect()
 }
 
@@ -122,7 +141,7 @@ pub fn library_in(dir: &Path) -> Result<Library, String> {
     let files = json_files(dir).map_err(|e| format!("Could not read presets folder {}: {e}.", dir.display()))?;
     for path in files {
         match read_saved(&path) {
-            Ok(preset) => library.entries.push(Entry { group: Group::Saved, preset, path: Some(path) }),
+            Ok((preset, catalog_id)) => library.entries.push(Entry { group: Group::Saved, preset, path: Some(path), catalog_id }),
             Err(e) => {
                 let file = path.file_name().unwrap_or_default().to_string_lossy();
                 library.errors.push(format!("Skipped invalid preset {file}: {e}."));
@@ -178,10 +197,13 @@ fn json_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn read_saved(path: &Path) -> Result<Preset, String> {
+fn read_saved(path: &Path) -> Result<(Preset, Option<String>), String> {
+    let stem = path.file_stem().and_then(|stem| stem.to_str()).ok_or("the file name is not UTF-8")?;
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    parse_any(&text, &stem).map(normalize)
+    let preset = parse_any(&text, stem).map(normalize)?;
+    // Other formats a user copied here carry no id.
+    let id = serde_json::from_str::<Saved<serde::de::IgnoredAny>>(&text).ok().and_then(|saved| saved.catalog_id);
+    Ok((preset, id))
 }
 
 /// The file of the saved preset called `name`, preferring the same letter case.
@@ -194,7 +216,7 @@ fn saved_file(library: &Library, name: &str) -> Option<PathBuf> {
 }
 
 /// A file name in `dir` that no file has yet.
-fn free_file(dir: &Path, name: &str) -> Result<PathBuf, String> {
+pub(crate) fn free_file(dir: &Path, name: &str) -> Result<PathBuf, String> {
     let base = slug(name);
     let mut path = dir.join(format!("{base}.json"));
     let mut n = 2;
@@ -205,8 +227,10 @@ fn free_file(dir: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub(crate) fn write_preset(path: &Path, preset: &Preset) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(preset).map_err(|e| e.to_string())? + "\n";
+/// Writes a preset's file; without the catalog's id it is the user's own.
+pub(crate) fn write_preset(path: &Path, preset: &Preset, catalog_id: Option<&str>) -> Result<(), String> {
+    let saved = Saved { preset, catalog_id: catalog_id.map(Into::into) };
+    let text = serde_json::to_string_pretty(&saved).map_err(|e| e.to_string())? + "\n";
     write_atomic(path, &text).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
@@ -226,7 +250,7 @@ pub fn save_preset_in(dir: &Path, preset: &Preset) -> Result<PathBuf, String> {
         Some(path) => path,
         None => free_file(dir, &preset.name)?,
     };
-    write_preset(&path, &preset)?;
+    write_preset(&path, &preset, None)?;
     Ok(path)
 }
 
@@ -244,12 +268,17 @@ pub fn delete_saved(name: &str) -> Result<PathBuf, String> {
 /// Reads Refect JSON, EasyEffects JSON or AutoEQ text into the ten-band shape.
 pub fn read_import(path: &Path) -> Result<Preset, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    if bytes.len() > 4 * 1024 * 1024 {
+    let text = String::from_utf8(bytes).map_err(|_| "preset file is not UTF-8 text".to_string())?;
+    parse_import(path, &text)
+}
+
+/// Reads what a file at `path` holds as `read_import` does.
+pub fn parse_import(path: &Path, text: &str) -> Result<Preset, String> {
+    if text.len() > 4 * 1024 * 1024 {
         return Err("preset file is too large (limit 4 MB)".into());
     }
-    let text = String::from_utf8(bytes).map_err(|_| "preset file is not UTF-8 text".to_string())?;
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Imported");
-    parse_any(&text, stem).map(normalize)
+    parse_any(text, stem).map(normalize)
 }
 
 #[cfg(test)]

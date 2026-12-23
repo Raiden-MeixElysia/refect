@@ -101,3 +101,171 @@ test("dragging a point only upwards leaves its frequency alone", async () => {
   await app.waitFor("refused");
   expect(sent.length > 0 && sent.every((command) => !("freq" in JSON.parse(command)))).toBe(true);
 });
+
+type Command = { cmd: string; [field: string]: unknown };
+
+const PROFILES = ["Acme One · AutoEQ", "Bravo Two · oratory1990"].map((name, i) => ({ id: `p${i}`, name, creator: "", details: "" }));
+
+/** Answers preset commands after a while and records them; the catalog holds two profiles. */
+function presets(sent: Command[], load: () => string = () => "") {
+  const answer = JSON.stringify({ ok: true, data: { apps: [], outputs: [] } });
+  return {
+    "refect-native": {
+      "Session.ask": async (line: string) => {
+        await new Promise((done) => setTimeout(done, 40));
+        sent.push(JSON.parse(line));
+        return answer;
+      },
+      "Catalog.load": async () => load(),
+      "Catalog.bundled": ["AKG K371", "Sennheiser HD 600"],
+      "Catalog.search": JSON.stringify({ total: 240, profiles: PROFILES }),
+      "Catalog.install": async (id: string) => {
+        sent.push({ cmd: "download", id });
+        return answer;
+      },
+    },
+  };
+}
+
+const wide = { width: 1360, height: 820, platform: "windows" } as const;
+
+test("the sidebar finds a preset and opens it after the edits made before", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Demo.tsx", { ...wide, modules: presets(sent) });
+  await app.waitFor("Sennheiser HD 600");
+  await app.type("label:Search presets", "desk");
+  await app.waitFor("Desk Speakers");
+  expect(app.shows("Sennheiser HD 600")).toBe(false);
+  await app.drag("label:Preamp", { x: 0, y: -20 });
+  await app.press("Desk Speakers");
+  await new Promise((done) => setTimeout(done, 400));
+  expect(sent.map((command) => command.cmd)).toEqual(["preamp", "select"]);
+  expect(sent[1].file).toBe("desk-speakers.json");
+});
+
+test("a saved preset is deleted only once confirmed", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Demo.tsx", { ...wide, modules: presets(sent) });
+  await app.hover("Desk Speakers");
+  await app.press("label:Delete Desk Speakers");
+  await app.waitFor("This deletes the preset file permanently and cannot be undone.");
+  expect(sent.length).toBe(0);
+  await app.press("CANCEL");
+  await new Promise((done) => setTimeout(done, 200));
+  expect(sent.length).toBe(0);
+});
+
+test("the library lists bundled and community presets, searches and downloads one", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Demo.tsx", { ...wide, modules: presets(sent) });
+  await app.press("LIBRARY");
+  await app.waitFor("Bravo Two · oratory1990");
+  for (const text of ["AKG K371", "2 installed", "SHOW 100 MORE"]) expect(app.shows(text)).toBe(true);
+  await app.type("label:Search library", "bravo");
+  await app.waitFor("Bravo Two · oratory1990");
+  expect(app.shows("AKG K371")).toBe(false);
+  await app.press("label:Install Bravo Two · oratory1990");
+  await new Promise((done) => setTimeout(done, 200));
+  expect(sent.some((command) => command.cmd === "download" && command.id === "p1")).toBe(true);
+});
+
+test("a catalog that cannot load says why and offers another try", async () => {
+  const load = () => {
+    throw new Error("no network");
+  };
+  const app = await open("./test/Demo.tsx", { ...wide, modules: presets([], load) });
+  await app.press("LIBRARY");
+  await app.waitFor("no network");
+  await app.waitFor("RETRY");
+  expect(app.shows("AKG K371")).toBe(true);
+});
+
+test("a new preset is imported from a file, named and saved", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/New.tsx", { ...wide, modules: presets(sent) });
+  await app.waitFor("IMPORT FILE");
+  app.onPick(() => [{ name: "warm.json", data: new TextEncoder().encode("{}") }]);
+  await app.press("IMPORT FILE");
+  await new Promise((done) => setTimeout(done, 200));
+  await app.type("label:Preset name", "Warm");
+  await app.press("SAVE");
+  await new Promise((done) => setTimeout(done, 200));
+  expect(sent.map((command) => command.cmd)).toEqual(["import", "save"]);
+  expect(sent[0].text).toBe("{}");
+});
+
+test("the sidebar finds a group by its name and reverts a preset that is not open", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Demo.tsx", { ...wide, modules: presets(sent) });
+  await app.type("label:Search presets", "autoeq");
+  await app.waitFor("Sony WH-1000XM4");
+  expect(app.shows("Desk Speakers")).toBe(false);
+  await app.press("label:Revert Sony WH-1000XM4");
+  await new Promise((done) => setTimeout(done, 200));
+  expect(sent).toEqual([{ cmd: "revert", name: "Sony WH-1000XM4", file: null }]);
+});
+
+test("a new preset starts simple and keeps its name through the library", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/New.tsx", { ...wide, modules: presets(sent) });
+  await app.waitFor("PRESET NAME");
+  expect(app.shows("16k")).toBe(false);
+  await app.press("ADVANCED");
+  await app.waitFor("16k");
+  await app.type("label:Preset name", "Warm");
+  await app.press("LIBRARY");
+  await app.waitFor("AKG K371");
+  await app.press("NEW PRESET");
+  await app.waitFor("PRESET NAME");
+  await app.press("SAVE");
+  await new Promise((done) => setTimeout(done, 200));
+  expect(sent).toEqual([{ cmd: "save", name: "Warm", opened: 3 }]);
+});
+
+test("a file that is not text is refused", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/New.tsx", { ...wide, modules: presets(sent) });
+  app.onPick(() => [{ name: "warm.json", data: new Uint8Array([0x7b, 0xff, 0x7d]) }]);
+  await app.press("IMPORT FILE");
+  await app.waitFor("Could not import warm.json: file is not valid UTF-8 text.");
+  expect(sent.length).toBe(0);
+});
+
+test("a community preset is removed only once confirmed", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Community.tsx", { ...wide, modules: presets(sent) });
+  await app.press("LIBRARY");
+  await app.waitFor("Bravo Two · oratory1990");
+  expect(app.shows("label:Install Acme One · AutoEQ")).toBe(true);
+  await app.press("label:Remove Bravo Two · oratory1990");
+  await app.waitFor("This deletes the preset file permanently and cannot be undone.");
+  expect(sent.length).toBe(0);
+  await app.press("DELETE");
+  await new Promise((done) => setTimeout(done, 200));
+  expect(sent).toEqual([{ cmd: "delete", name: "Bravo Two · oratory1990", file: "bravo.json" }]);
+});
+
+test("one failed install stays on screen when another succeeds", async () => {
+  const modules = presets([]);
+  const install = modules["refect-native"]["Catalog.install"];
+  modules["refect-native"]["Catalog.install"] = async (id: string) => {
+    if (id === "p0") throw new Error("no profile");
+    await new Promise((done) => setTimeout(done, 100));
+    return install(id);
+  };
+  const app = await open("./test/Demo.tsx", { ...wide, modules });
+  await app.press("LIBRARY");
+  await app.press("label:Install Acme One · AutoEQ");
+  await app.press("label:Install Bravo Two · oratory1990");
+  await new Promise((done) => setTimeout(done, 400));
+  expect(app.shows("no profile")).toBe(true);
+});
+
+test("the title's keys name the preset they were pressed for", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Demo.tsx", { ...wide, modules: presets(sent) });
+  await app.press("REVERT");
+  await app.press("SAVE CHANGES");
+  await new Promise((done) => setTimeout(done, 300));
+  expect(sent.map(({ cmd, opened }) => [cmd, opened])).toEqual([["revert", 3], ["save", 3]]);
+});

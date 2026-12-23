@@ -1,5 +1,6 @@
 //! Refect's equalizer math and its running session, as the `refect-native` module its TSX imports.
 
+pub mod catalog;
 pub mod commands;
 pub mod session;
 
@@ -45,7 +46,7 @@ impl Equalizer {
 
 static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
 
-fn running() -> MutexGuard<'static, Option<Running>> {
+pub(crate) fn running() -> MutexGuard<'static, Option<Running>> {
     RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -109,6 +110,7 @@ impl Session {
 
 #[native_module("refect-native")]
 fn native(registry: &mut Registry) {
+    registry.module::<catalog::Catalog>();
     registry.module::<Equalizer>();
     registry.module::<Session>();
 }

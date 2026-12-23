@@ -3,8 +3,10 @@
 use crate::session::Session;
 use refect_audio::{AppStream, Snapshot};
 use refect_core::presets::{BANDS, Entry, Group};
-use refect_dsp::BandKind;
+use refect_dsp::{BandKind, Preset};
+use serde::Deserialize;
 use serde_json::{Value, json};
+use std::path::Path;
 
 fn kind_key(kind: BandKind) -> &'static str {
     match kind {
@@ -87,6 +89,8 @@ pub fn status(s: &Session) -> Value {
             "name": e.preset.name,
             "group": e.group.title(),
             "group_key": e.group.key(),
+            "file": e.file(),
+            "catalog_id": e.catalog_id,
             "active": current == Some(i),
             "modified": state.is_modified(i),
         })
@@ -97,6 +101,7 @@ pub fn status(s: &Session) -> Value {
         "underruns": s.status().map_or(0, |status| status.underruns),
         "bypass": state.bypass(),
         "auto_preamp": settings.auto_preamp,
+        "creating": state.is_creating(),
         "autoload": settings.autoload,
         "auto_output": settings.auto_output,
         "preset_list": {
@@ -110,6 +115,7 @@ pub fn status(s: &Session) -> Value {
             "name": preset.name,
             "group": current.map_or("Custom", |i| state.entries()[i].group.title()),
             "current": current,
+            "opened": state.opened(),
             "modified": current.is_some_and(|i| state.is_modified(i)),
             "preamp": preset.preamp,
             "bands": bands.collect::<Vec<_>>(),
@@ -136,7 +142,8 @@ fn find(entries: &[Entry], query: &str, listed: impl Fn(&Entry) -> bool) -> Resu
         return Err("preset name is required".into());
     }
     let listed = || entries.iter().enumerate().filter(|(_, e)| listed(e));
-    if let Some((i, _)) = listed().find(|(_, e)| e.preset.name.eq_ignore_ascii_case(query)) {
+    let exact = listed().find(|(_, e)| e.preset.name == query);
+    if let Some((i, _)) = exact.or_else(|| listed().find(|(_, e)| e.preset.name.eq_ignore_ascii_case(query))) {
         return Ok(Some(i));
     }
     let needle = query.to_lowercase();
@@ -159,6 +166,14 @@ fn find_installed(s: &Session, query: &str) -> Result<usize, String> {
     } else {
         format!("no preset matching \"{query}\"")
     })
+}
+
+/// The preset a command names; the window also sends its file, `null` for a bundled one, as names may repeat.
+fn chosen(s: &Session, command: &Value, listed: impl Fn(&Entry) -> bool) -> Option<Result<usize, String>> {
+    let file = command.get("file")?.as_str();
+    let name = command["name"].as_str().unwrap_or("");
+    let found = s.state.entries().iter().position(|e| listed(e) && e.file() == file && e.preset.name == name);
+    Some(found.ok_or_else(|| format!("Preset {name} is no longer available.")))
 }
 
 fn find_output(s: &Session, query: &str) -> Result<usize, String> {
@@ -206,7 +221,11 @@ fn edit_band(s: &mut Session, command: &Value) -> Result<(), String> {
 }
 
 fn change(s: &mut Session, name: &str, command: &Value) -> Result<(), String> {
-    if matches!(name, "select" | "reset" | "revert" | "preamp" | "band" | "save") {
+    // The window says which opened preset it changes; another may have been opened on the way.
+    if command["opened"].as_u64().is_some_and(|opened| opened != s.state.opened()) {
+        return Err("Active preset changed, so this action was not applied.".into());
+    }
+    if matches!(name, "select" | "reset" | "revert" | "preamp" | "band" | "save" | "new" | "import") {
         s.keep_preset();
     }
     let text = |key: &str| command[key].as_str().unwrap_or("").trim();
@@ -220,8 +239,37 @@ fn change(s: &mut Session, name: &str, command: &Value) -> Result<(), String> {
             s.state.set_installed(&target, name == "install")
         }
         "rescan" => s.state.rescan(),
+        "new" => {
+            match text("from") {
+                "flat" => s.state.start_new(),
+                "copy" => s.state.start_copy(),
+                other => return Err(format!("cannot start a preset from \"{other}\"")),
+            }
+            Ok(())
+        }
+        "import" => s.state.start_import(text("file"), text("text")),
+        "cancel-new" => {
+            s.state.cancel_new();
+            Ok(())
+        }
+        "export" => s.state.export(Path::new(text("path"))),
+        "add" => {
+            let preset = Preset::deserialize(&command["preset"]).map_err(|e| format!("invalid preset: {e}"))?;
+            s.state.add_community(text("id"), &preset)
+        }
+        "delete" => {
+            // The files may have changed since they were read.
+            s.state.rescan()?;
+            let query = text("name");
+            let saved = |e: &Entry| e.group == Group::Saved && e.preset.name.eq_ignore_ascii_case(query);
+            let i = match chosen(s, command, |e| e.group == Group::Saved) {
+                Some(i) => i?,
+                None => find(s.state.entries(), query, saved)?.ok_or_else(|| format!("no saved preset named \"{query}\""))?,
+            };
+            s.state.delete(i)
+        }
         "select" => {
-            let i = find_installed(s, text("name"))?;
+            let i = chosen(s, command, |e| s.state.is_installed(e)).unwrap_or_else(|| find_installed(s, text("name")))?;
             s.state.select(i);
             Ok(())
         }
@@ -245,9 +293,10 @@ fn change(s: &mut Session, name: &str, command: &Value) -> Result<(), String> {
             s.state.set_autoload(&output, linked.as_deref())
         }
         "reset" | "revert" => {
-            let i = match text("name") {
-                "" => s.state.current().ok_or("no preset is selected to reset")?,
-                query => find_installed(s, query)?,
+            let i = match (chosen(s, command, |e| s.state.is_installed(e)), text("name")) {
+                (Some(i), _) => i?,
+                (None, "") => s.state.current().ok_or("no preset is selected to reset")?,
+                (None, query) => find_installed(s, query)?,
             };
             s.state.revert(i);
             Ok(())

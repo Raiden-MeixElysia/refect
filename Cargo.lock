@@ -3225,7 +3225,9 @@ dependencies = [
  "refect-audio",
  "refect-core",
  "refect-dsp",
+ "serde",
  "serde_json",
+ "ureq",
 ]
 
 [[package]]

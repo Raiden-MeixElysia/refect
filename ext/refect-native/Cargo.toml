@@ -10,4 +10,6 @@ nsh-core = "0.10.1"
 refect-audio = { path = "../../crates/refect-audio" }
 refect-core = { path = "../../crates/refect-core" }
 refect-dsp = { path = "../../crates/refect-dsp" }
+serde = { workspace = true }
 serde_json = { workspace = true }
+ureq = "3.5"

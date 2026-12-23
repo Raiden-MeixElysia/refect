@@ -1,10 +1,12 @@
 //! The equalizer's state: the open preset, its unsaved edits, bypass, preamp guard and output links.
 
 use crate::presets::{
-    BANDS, Entry, GAIN_RANGE, Group, Library, autoeq_entries, clamp_band, finite, flat, library_in, normalize, read_import, remove_preset,
+    BANDS, Entry, GAIN_RANGE, Group, Library, autoeq_entries, clamp_band, finite, flat, free_file, library_in, normalize, parse_import, remove_preset,
     save_preset_in, write_preset,
 };
+use crate::paths::write_atomic;
 use crate::settings::{PresetFilter, PresetSort, Settings};
+use refect_dsp::preset::to_easyeffects;
 use refect_dsp::{Band, BandKind, Preset, SAMPLE_RATE, response};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -53,6 +55,8 @@ pub struct State {
     library_errors: Vec<String>,
     current: Option<usize>,
     preset: Preset,
+    /// How often another preset was opened.
+    opened: u64,
     drafts: BTreeMap<Key, Preset>,
     origin: Option<Origin>,
     selected: usize,
@@ -84,6 +88,7 @@ impl State {
             selected: loudest_band(&preset),
             last_kind: active_kinds(&preset),
             preset,
+            opened: 0,
             drafts: BTreeMap::new(),
             origin: None,
             bypass: false,
@@ -106,6 +111,11 @@ impl State {
     /// The working copy the engine plays, with its unsaved edits.
     pub fn preset(&self) -> &Preset {
         &self.preset
+    }
+
+    /// Changes whenever another preset is opened, and stays while this one is edited, saved or reverted.
+    pub fn opened(&self) -> u64 {
+        self.opened
     }
 
     pub fn selected(&self) -> usize {
@@ -157,6 +167,12 @@ impl State {
     }
 
     fn open_preset(&mut self, current: Option<usize>, preset: Preset) {
+        self.opened += 1;
+        self.set_preset(current, preset);
+    }
+
+    /// Replaces the open preset's values.
+    fn set_preset(&mut self, current: Option<usize>, preset: Preset) {
         self.current = current;
         self.preset = preset;
         self.selected = loudest_band(&self.preset);
@@ -210,7 +226,7 @@ impl State {
             *o = Origin::new(Some(i), saved.clone());
         }
         if self.current == Some(i) {
-            self.open_preset(Some(i), saved.clone());
+            self.set_preset(Some(i), saved.clone());
         }
     }
 
@@ -397,18 +413,46 @@ impl State {
         }
     }
 
-    /// Starts a new preset from a file and gives back its name.
-    pub fn start_import(&mut self, path: &Path) -> Result<String, String> {
-        let preset = read_import(path).map_err(|e| format!("Could not import {}: {e}", path.display()))?;
-        let name = preset.name.clone();
+    /// Starts a new preset from the text of the file called `file`.
+    pub fn start_import(&mut self, file: &str, text: &str) -> Result<(), String> {
+        let preset = parse_import(Path::new(file), text).map_err(|e| format!("Could not import {file}: {e}"))?;
         self.start_new();
         self.open_preset(None, preset);
-        Ok(name)
+        Ok(())
+    }
+
+    /// Writes the open preset with its edits to `path`, as EasyEffects reads it.
+    pub fn export(&self, path: &Path) -> Result<(), String> {
+        write_atomic(path, &to_easyeffects(&self.preset))
+            .map_err(|cause| format!("Could not export preset to {}: {cause}.", path.display()))
+    }
+
+    /// Saves the community preset `id` in a new file of My presets under a name of its own, without opening it.
+    pub fn add_community(&mut self, id: &str, preset: &Preset) -> Result<(), String> {
+        let failed = |e: String| format!("Could not save preset: {e}");
+        if id.is_empty() || id.len() > 512 || id.chars().any(char::is_control) {
+            return Err("a catalog id of 1 to 512 bytes without control characters is required".into());
+        }
+        self.rescan()?;
+        if self.entries.iter().any(|e| e.catalog_id.as_deref() == Some(id)) {
+            return Ok(());
+        }
+        let taken = |name: &str| self.entries.iter().any(|e| e.preset.name.eq_ignore_ascii_case(name));
+        let mut name = preset.name.clone();
+        let mut n = 2;
+        while taken(&name) {
+            name = format!("{} ({n})", preset.name);
+            n += 1;
+        }
+        let path = free_file(&self.dir.join("presets"), &name).map_err(failed)?;
+        write_preset(&path, &normalize(Preset { name, ..preset.clone() }), Some(id)).map_err(failed)?;
+        self.rescan()
     }
 
     /// Drops the new preset and returns to what was open before it.
     pub fn cancel_new(&mut self) {
         let Some(origin) = self.origin.take() else { return };
+        self.opened += 1;
         self.current = origin.current;
         self.preset = origin.preset;
         self.selected = origin.selected;
@@ -440,7 +484,7 @@ impl State {
         let Some(entry) = self.current.map(|i| &self.entries[i]) else { return Ok(()) };
         let Some(path) = entry.path.clone() else { return Ok(()) };
         let preset = normalize(Preset { name: entry.preset.name.clone(), ..self.preset.clone() });
-        write_preset(&path, &preset).map_err(|e| format!("Could not save changes: {e}"))?;
+        write_preset(&path, &preset, entry.catalog_id.as_deref()).map_err(|e| format!("Could not save changes: {e}"))?;
         self.open_saved(path)
     }
 
@@ -453,7 +497,7 @@ impl State {
         }
         self.drafts.remove(&self.key(i));
         self.origin = None;
-        self.open_preset(Some(i), self.entries[i].preset.clone());
+        self.set_preset(Some(i), self.entries[i].preset.clone());
         Ok(())
     }
 

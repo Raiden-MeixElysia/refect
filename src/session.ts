@@ -1,5 +1,5 @@
 import { batch, computed, signal, untracked } from "nsh";
-import { Session } from "refect-native";
+import { Catalog, Session } from "refect-native";
 
 export interface Band {
   index: number;
@@ -22,12 +22,29 @@ export interface App {
   mute: boolean;
 }
 
+/** A preset in My presets, or an installed AutoEQ one. */
+export interface Listed {
+  index: number;
+  name: string;
+  group_key: "saved" | "autoeq";
+  active: boolean;
+  modified: boolean;
+  /** Its file; bundled presets have none. */
+  file: string | null;
+  /** The catalog's id, if it came from the community. */
+  catalog_id: string | null;
+}
+
 /** The parts of the status `refect-cli status` gives that the window shows. */
 export interface Status {
   engine: "starting" | "running" | "error" | "disabled";
   error: string | null;
   bypass: boolean;
-  preset: { name: string; preamp: number; bands: Band[] };
+  /** Whether a new preset is open that has not been saved. */
+  creating: boolean;
+  /** `opened` changes when another preset is opened. */
+  preset: { name: string; opened: number; current: number | null; modified: boolean; preamp: number; bands: Band[] };
+  library: Listed[];
   outputs: Output[];
   apps: App[];
 }
@@ -73,8 +90,9 @@ export const settled = (key: string) => !(key in wanted());
 let version = 0;
 const waiting = new Map<string, object>();
 const timers = new Map<string, number>();
+const sending = new Map<string, Promise<void>>();
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+export const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 function without<T>(all: Record<string, T>, key: string) {
   const { [key]: _, ...others } = all;
@@ -115,11 +133,14 @@ function refuse(key: string, error: string) {
 }
 
 /** Sends a change, one command at a time per `key`; edits made meanwhile merge, and a failure drops them. */
-async function send<C extends object>(key: string, plan: Plan<C>, change: C) {
+function send<C extends object>(key: string, plan: Plan<C>, change: C) {
   const before = untracked(wanted)[key];
   waiting.set(key, { ...waiting.get(key), ...change });
   wanted.set({ ...untracked(wanted), [key]: { change: { ...before?.change, ...change }, show: plan.show } });
-  if (before) return;
+  if (!before) sending.set(key, deliver(key, plan));
+}
+
+async function deliver<C extends object>(key: string, plan: Plan<C>) {
   let taken = true;
   let error: string | null = null;
   try {
@@ -136,6 +157,7 @@ async function send<C extends object>(key: string, plan: Plan<C>, change: C) {
   }
   batch(() => {
     waiting.delete(key);
+    sending.delete(key);
     if (error === null) accept(key);
     else refuse(key, error);
     if (error !== null || !taken) failures.set({ ...untracked(failures), [key]: untracked(() => failed(key)) + 1 });
@@ -146,23 +168,29 @@ async function send<C extends object>(key: string, plan: Plan<C>, change: C) {
 
 type BandChange = Partial<Pick<Band, "freq" | "gain" | "q">> & { kind?: string };
 
+/** The preset that is open now, which the user's changes are meant for. */
+export const opened = () => untracked(status)?.preset.opened;
+
 export function editBand(index: number, change: BandChange) {
+  const target = opened();
   const plan: Plan<BandChange> = {
     show: (s, { kind, ...numbers }) => {
+      if (s.preset.opened !== target) return s;
       const next = { ...numbers, ...(kind ? { kind_key: kind } : {}) };
       return { ...s, preset: { ...s.preset, bands: s.preset.bands.map((b) => (b.index === index ? { ...b, ...next } : b)) } };
     },
-    next: (edits) => [{ cmd: "band", index, ...edits }, null],
+    next: (edits) => [{ cmd: "band", index, ...edits, opened: target }, null],
   };
-  send(`band-${index}`, plan, change);
+  send(`band-${target}-${index}`, plan, change);
 }
 
 export function setPreamp(preamp: number) {
+  const target = opened();
   const plan: Plan<{ preamp: number }> = {
-    show: (s, change) => ({ ...s, preset: { ...s.preset, ...change } }),
-    next: (change) => [{ cmd: "preamp", db: change.preamp }, null],
+    show: (s, change) => (s.preset.opened === target ? { ...s, preset: { ...s.preset, ...change } } : s),
+    next: (change) => [{ cmd: "preamp", db: change.preamp, opened: target }, null],
   };
-  send("preamp", plan, { preamp });
+  send(`preamp-${target}`, plan, { preamp });
 }
 
 export function setBypass(bypass: boolean) {
@@ -206,3 +234,35 @@ export function setApp(id: number, change: AppChange) {
   };
   send(appKey(id), plan, change);
 }
+
+/** Asks once and shows a refusal under `key`; gives whether it was carried out. */
+async function attempt(key: string, ask: () => Promise<string>) {
+  try {
+    const answer = JSON.parse(await ask());
+    if (!answer.ok) throw new Error(answer.error);
+    accept(key);
+    return true;
+  } catch (error) {
+    refuse(key, message(error));
+    return false;
+  } finally {
+    refresh();
+  }
+}
+
+let last: Promise<unknown> = Promise.resolve();
+
+/** Carries out preset commands in the order they were given, after the edits made before them. */
+export function command(key: string, asked: object) {
+  const turn = last.then(async () => {
+    await Promise.all(sending.values());
+    return attempt(key, () => Session.ask(JSON.stringify(asked)));
+  });
+  last = turn;
+  return turn;
+}
+
+export { accept as clear, refuse as reject };
+
+/** Downloads a community preset into My presets. */
+export const download = (id: string) => attempt(`install-${id}`, () => Catalog.install(id));

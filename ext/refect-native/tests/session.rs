@@ -56,15 +56,15 @@ fn status_keeps_every_field_the_panel_and_scripts_read() {
     assert_eq!(
         keys(&status),
         [
-            "appearance", "apps", "auto_output", "auto_preamp", "autoload", "bypass", "engine", "error", "library", "output",
+            "appearance", "apps", "auto_output", "auto_preamp", "autoload", "bypass", "creating", "engine", "error", "library", "output",
             "output_label", "outputs", "preset", "preset_list", "underruns"
         ]
     );
-    assert_eq!(keys(&status["preset"]), ["bands", "current", "group", "modified", "name", "preamp"]);
+    assert_eq!(keys(&status["preset"]), ["bands", "current", "group", "modified", "name", "opened", "preamp"]);
     assert_eq!(keys(&status["preset"]["bands"][0]), ["freq", "gain", "index", "kind", "kind_key", "on", "q"]);
     assert_eq!(keys(&status["outputs"][0]), ["detail", "index", "label", "name", "running", "selected"]);
     assert_eq!(keys(&status["apps"][0]), ["detail", "id", "mute", "name", "routed", "sink", "volume"]);
-    assert_eq!(keys(&status["library"][0]), ["active", "group", "group_key", "index", "modified", "name"]);
+    assert_eq!(keys(&status["library"][0]), ["active", "catalog_id", "file", "group", "group_key", "index", "modified", "name"]);
     assert_eq!(status["preset_list"], json!({"filter": "all", "sort": "library", "compact": true}));
     assert_eq!(status["engine"], "disabled");
     assert_eq!(status["library"][0]["group_key"], "autoeq");
@@ -152,4 +152,143 @@ fn the_error_follows_the_presets_and_links_as_they_are() {
     std::fs::write(&presets, "").unwrap();
     let unreadable = refuse(&mut s, json!({"cmd": "rescan"}));
     assert_eq!(ask(&mut s, json!({"cmd": "bypass"}))["error"], unreadable);
+}
+
+#[test]
+fn a_new_preset_is_started_saved_exported_and_deleted_by_command() {
+    let (folder, mut s) = session("new");
+    ask(&mut s, json!({"cmd": "preamp", "db": -3.0}));
+    let copied = ask(&mut s, json!({"cmd": "new", "from": "copy"}));
+    assert_eq!((&copied["creating"], &copied["preset"]["preamp"]), (&json!(true), &json!(-3.0)));
+    ask(&mut s, json!({"cmd": "new", "from": "flat"}));
+    let back = ask(&mut s, json!({"cmd": "cancel-new"}));
+    assert_eq!((&back["creating"], &back["preset"]["preamp"]), (&json!(false), &json!(-3.0)));
+    assert!(refuse(&mut s, json!({"cmd": "new"})).contains("cannot start"));
+
+    let text = r#"{"name": "Warm", "preamp": -1.5, "bands": [{"freq": 90, "gain": 2, "q": 1, "kind": "LowShelf"}]}"#;
+    let imported = ask(&mut s, json!({"cmd": "import", "file": "warm.json", "text": text}));
+    assert_eq!((&imported["creating"], &imported["preset"]["name"]), (&json!(true), &json!("Warm")));
+    let saved = ask(&mut s, json!({"cmd": "save", "name": "Warm"}));
+    assert_eq!((&saved["creating"], &saved["library"][0]["name"]), (&json!(false), &json!("Warm")));
+    assert!(refuse(&mut s, json!({"cmd": "import", "file": "bad.json", "text": "{"})).starts_with("Could not import bad.json: "));
+
+    let file = folder.0.join("out.json");
+    ask(&mut s, json!({"cmd": "export", "path": file}));
+    assert_eq!(refect_core::presets::read_import(&file).unwrap().preamp, -1.5);
+    assert!(refuse(&mut s, json!({"cmd": "export", "path": folder.0})).starts_with("Could not export preset to "));
+
+    assert!(refuse(&mut s, json!({"cmd": "delete", "name": "War"})).contains("no saved preset"));
+    let deleted = ask(&mut s, json!({"cmd": "delete", "name": "Warm"}));
+    assert_eq!(deleted["library"], json!([]));
+}
+
+fn community(id: &str, preamp: f64) -> Value {
+    json!({"cmd": "add", "id": id, "preset": {"name": "Acme", "preamp": preamp, "bands": []}})
+}
+
+#[test]
+fn community_presets_that_share_a_name_are_told_apart_and_replace_nothing() {
+    let (_folder, mut s) = session("add");
+    ask(&mut s, json!({"cmd": "preamp", "db": -9.0}));
+    ask(&mut s, json!({"cmd": "save", "name": "Acme"}));
+    ask(&mut s, community("five", -2.0));
+    ask(&mut s, community("five", -4.0));
+    let status = ask(&mut s, community("ten", -3.0));
+    let listed = |key: &str| status["library"].as_array().unwrap().iter().map(|e| e[key].clone()).collect::<Vec<_>>();
+    assert_eq!(listed("name"), ["Acme (2)", "Acme (3)", "Acme"]);
+    assert_eq!(listed("catalog_id"), [json!("five"), json!("ten"), Value::Null]);
+    assert_eq!((&status["preset"]["name"], &status["preset"]["preamp"]), (&json!("Acme"), &json!(-9.0)));
+    let left = ask(&mut s, json!({"cmd": "delete", "name": "Acme (2)", "file": status["library"][0]["file"]}));
+    assert_eq!(left["library"].as_array().unwrap().len(), 2);
+    let again = ask(&mut s, community("five", -2.0));
+    assert_eq!(again["library"].as_array().unwrap().len(), 3);
+    assert!(refuse(&mut s, json!({"cmd": "add", "id": "x", "preset": {"name": "Broken"}})).contains("invalid preset"));
+}
+
+#[test]
+fn a_community_preset_never_overwrites_a_file_the_app_has_not_read() {
+    let (folder, mut s) = session("unread");
+    let preset = refect_core::presets::flat("Acme");
+    let path = refect_core::presets::save_preset_in(&folder.0.join("presets"), &preset).unwrap();
+    let status = ask(&mut s, community("five", -2.0));
+    assert_eq!(status["library"].as_array().unwrap().len(), 2);
+    assert_eq!(refect_core::presets::read_import(&path).unwrap().preamp, 0.0);
+}
+
+#[test]
+fn a_community_preset_is_known_by_its_file_alone() {
+    let (folder, mut s) = session("reused");
+    let presets = folder.0.join("presets");
+    let status = ask(&mut s, community("five", -2.0));
+    let file = presets.join(status["library"][0]["file"].as_str().unwrap());
+    ask(&mut s, json!({"cmd": "select", "name": "Acme"}));
+    ask(&mut s, json!({"cmd": "preamp", "db": -5.0}));
+    let saved = ask(&mut s, json!({"cmd": "save"}));
+    assert_eq!(saved["library"][0]["catalog_id"], "five");
+    ask(&mut s, json!({"cmd": "new", "from": "copy"}));
+    let copied = ask(&mut s, json!({"cmd": "save", "name": "Copy"}));
+    assert_eq!(copied["library"][1]["catalog_id"], Value::Null);
+
+    std::fs::write(&file, "broken").unwrap();
+    let again = ask(&mut s, community("five", -2.0));
+    assert_eq!(again["library"].as_array().unwrap().iter().filter(|e| e["catalog_id"] == "five").count(), 1);
+
+    std::fs::remove_file(&file).unwrap();
+    refect_core::presets::save_preset_in(&presets, &refect_core::presets::flat("Own")).unwrap();
+    std::fs::rename(presets.join("own.json"), &file).unwrap();
+    let own = ask(&mut s, json!({"cmd": "rescan"}));
+    let own = own["library"].as_array().unwrap().iter().find(|e| e["name"] == "Own").unwrap().clone();
+    assert_eq!(own["catalog_id"], Value::Null);
+    for id in [Value::Null, json!(""), json!("a\nb"), json!("x".repeat(513))] {
+        let add = json!({"cmd": "add", "id": id, "preset": {"name": "Acme", "preamp": 0.0, "bands": []}});
+        assert!(refuse(&mut s, add).contains("catalog id"));
+    }
+}
+
+#[test]
+fn a_change_meant_for_another_open_preset_is_refused() {
+    let (_folder, mut s) = session("opened");
+    ask(&mut s, json!({"cmd": "save", "name": "A"}));
+    ask(&mut s, json!({"cmd": "preamp", "db": -3.0}));
+    let a = ask(&mut s, json!({"cmd": "status"}))["preset"]["opened"].clone();
+    ask(&mut s, json!({"cmd": "save"}));
+    ask(&mut s, json!({"cmd": "preamp", "db": -4.0, "opened": a}));
+    ask(&mut s, json!({"cmd": "revert", "opened": a}));
+    ask(&mut s, json!({"cmd": "new", "from": "flat"}));
+    for command in [
+        json!({"cmd": "band", "index": 1, "gain": 3, "opened": a}),
+        json!({"cmd": "preamp", "db": -1, "opened": a}),
+        json!({"cmd": "revert", "opened": a}),
+        json!({"cmd": "save", "name": "B", "opened": a}),
+    ] {
+        assert_eq!(refuse(&mut s, command), "Active preset changed, so this action was not applied.");
+    }
+    let b = ask(&mut s, json!({"cmd": "status"}))["preset"]["opened"].clone();
+    ask(&mut s, json!({"cmd": "cancel-new"}));
+    refuse(&mut s, json!({"cmd": "save", "name": "B", "opened": b}));
+}
+
+#[test]
+fn the_window_acts_on_the_file_it_shows_or_not_at_all() {
+    let (folder, mut s) = session("files");
+    let presets = folder.0.join("presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    for (file, preamp) in [("a.json", -1.0), ("b.json", -2.0)] {
+        let text = json!({"name": "Twin", "preamp": preamp, "bands": [{"freq": 90, "gain": 2, "q": 1, "kind": "Peaking"}]}).to_string();
+        std::fs::write(presets.join(file), text).unwrap();
+    }
+    ask(&mut s, json!({"cmd": "rescan"}));
+    let second = json!({"name": "Twin", "file": "b.json"});
+    let with = |cmd: &str| json!({"cmd": cmd, "name": second["name"], "file": second["file"]});
+    assert_eq!(ask(&mut s, with("select"))["preset"]["preamp"], -2.0);
+    std::fs::copy(presets.join("a.json"), presets.join("c.json")).unwrap();
+    std::fs::write(presets.join("b.json"), std::fs::read_to_string(presets.join("b.json")).unwrap().replace("Twin", "Other")).unwrap();
+    assert_eq!(refuse(&mut s, with("delete")), "Preset Twin is no longer available.");
+    assert!(presets.join("b.json").exists());
+    for cmd in ["select", "revert", "delete"] {
+        assert_eq!(refuse(&mut s, with(cmd)), "Preset Twin is no longer available.");
+    }
+    assert!(presets.join("a.json").exists());
+    let hidden = json!({"cmd": "select", "name": "Sennheiser HD 600", "file": null});
+    assert_eq!(refuse(&mut s, hidden), "Preset Sennheiser HD 600 is no longer available.");
 }

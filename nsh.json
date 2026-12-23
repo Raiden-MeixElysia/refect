@@ -9,7 +9,7 @@
     "windows": "app/assets/icons/refect/refect-256.png",
     "linux": "app/assets/icons/refect/refect-512.png"
   },
-  "window": { "title": "Refect", "defaultSize": { "width": 1120, "height": 740 }, "minSize": { "width": 480, "height": 560 } },
+  "window": { "title": "Refect", "defaultSize": { "width": 1360, "height": 820 }, "minSize": { "width": 480, "height": 560 } },
   "rust": ["ext/refect-native", "vendor/ely/crates/ely-ui", "vendor/ely/crates/ely-audio"],
   "theme": "themes/refect.json"
 }

@@ -7,7 +7,7 @@ Refect：系统级 10 段参数均衡器。分支 `elynsh-rewrite` 用 NSH 与 E
 - 界面：NSH 0.10.1，TSX。入口 `App.tsx` 启动会话并载入 `Main.tsx`（窗口）；测试只打开 `Main.tsx` 或 `test/Demo.tsx`（固定数据），否则会接管系统声音。模块在 `src/`，配置在 `nsh.json`。
 - 组件：ELY NSH UI，submodule `vendor/ely`，只读，不改。音频控件优先取 `ely/audio`，其次 `ely/ui`。
 - 主题：`themes/refect.json`。黑、白、灰加一种强调色。
-- 原生代码：Rust。`ext/refect-native` 以 `refect-native` 模块导出给 TSX；`session.rs` 的会话线程独占状态机与引擎，`commands.rs` 处理命令并生成状态 JSON。
+- 原生代码：Rust。`ext/refect-native` 以 `refect-native` 模块导出给 TSX；`session.rs` 的会话线程独占状态机与引擎，`commands.rs` 处理命令并生成状态 JSON，`catalog.rs` 下载在线预设目录。
 - 共享 crate：`crates/refect-core`（预设库、设置、状态机、主题与外观 JSON、本地控制通道，无界面）、`crates/refect-dsp`（滤波与预设格式）、`crates/refect-audio`（音频引擎：`engine.rs` 与 `devices.rs` 跨平台，每个平台一个后端目录）、`crates/refect-cli`（命令行）。
 - Rust 工具链由 `rust-toolchain.toml` 固定为 stable，NSH 要求 rustc 1.97 以上。
 - `app/` 是旧的 Rune 界面，T12 删除。

@@ -1,10 +1,10 @@
-import { computed, List, Picker, signal, Text, untracked, View } from "nsh";
+import { cleanup, computed, effect, List, Picker, signal, Text, untracked, View } from "nsh";
 import { pickSavePath } from "nsh/desktop";
 import { Button, Dialog, Icon, IconButton, SearchField, TextField } from "ely/ui";
 import { copy } from "./copy";
 import { signed } from "./format";
 import { OptionsMenu } from "./menu";
-import { clear, command, message, opened, reject, setPresetList } from "./session";
+import { clear, command, message, opened, preview, reject, setPresetList } from "./session";
 import type { Listed, PresetList, Status } from "./session";
 
 const FILE = "file";
@@ -87,6 +87,7 @@ function PresetRow(props: { preset: Listed; compact: boolean; onOpen: () => void
         accessibilityLabel={props.preset.modified ? copy.edited(props.preset.name) : props.preset.name}
         onPress={() => {
           act("select", props.preset);
+          preview(null);
           props.onOpen();
         }}
       >
@@ -134,7 +135,22 @@ export function DeleteDialog(props: { preset: Listed | null; onClose: () => void
 export function Sidebar(props: { status: Status; onBrowse: () => void; onSettings: () => void; onOpen: () => void }) {
   const query = signal("");
   const leaving = signal<Listed | null>(null);
-  const rows = computed(() => rowsOf(props.status, query()));
+  /** Rows stay as they are, under the pointer too, until one of them changes. */
+  const rows = computed(() => JSON.stringify(rowsOf(props.status, query())));
+  /** The row under the pointer, by its key: the row may be drawn anew there. */
+  const pointed = signal<string | null>(null);
+  const leave = (key: string) => {
+    if (untracked(pointed) === key) pointed.set(null);
+  };
+  const audition = computed(() => {
+    const row = (JSON.parse(rows()) as Row[]).find((row) => row.key === pointed());
+    return row && "preset" in row && !row.preset.active ? JSON.stringify(row.preset) : null;
+  });
+  effect(() => {
+    const preset = audition();
+    queueMicrotask(() => void preview(preset === null ? null : JSON.parse(preset)));
+  });
+  cleanup(() => void preview(null));
   const create = () => {
     props.onOpen();
     if (!untracked(() => props.status.creating)) start("flat");
@@ -149,15 +165,22 @@ export function Sidebar(props: { status: Status; onBrowse: () => void; onSetting
       <View class="flex-1">
         <List
           class="flex-1"
-          each={rows()}
+          each={JSON.parse(rows()) as Row[]}
           keyExtractor={(row) => row.key}
           empty={<Text class="text-sm text-muted-foreground">{query() === "" ? copy.presetsEmpty : copy.noMatches}</Text>}
         >
           {(row) => {
-            const shown = computed(() => row());
+            const key = computed(() => row().key);
+            const shown = computed(() => JSON.stringify(row()));
+            // The list draws other rows in the same place as it scrolls.
+            effect(() => {
+              const was = key();
+              cleanup(() => queueMicrotask(() => leave(was)));
+            });
+            const point = () => pointed.set(untracked(key));
             return (
-              <View>
-                {[shown()].map((now) =>
+              <View onMouseEnter={point} onMouseMove={point} onMouseLeave={() => leave(untracked(key))}>
+                {[JSON.parse(shown()) as Row].map((now) =>
                   "title" in now ? (
                     <Text class="pt-6 pb-3 text-xs text-muted-foreground">{now.title}</Text>
                   ) : (

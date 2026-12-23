@@ -5,7 +5,7 @@ use refect_audio::{AppStream, Snapshot};
 use refect_core::presets::{BANDS, Entry, Group};
 use refect_core::settings::{PresetFilter, SCALE_RANGE, Settings};
 use refect_core::themes;
-use refect_dsp::{BandKind, Preset};
+use refect_dsp::{Band, BandKind, Preset};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -91,6 +91,28 @@ fn is_routed(app: &AppStream, snapshot: &Snapshot) -> bool {
     snapshot.playback_sink.as_ref() == Some(&app.sink)
 }
 
+fn bands(preset: &Preset) -> Vec<Value> {
+    let band = |(i, b): (usize, &Band)| {
+        json!({
+            "index": i + 1,
+            "freq": b.freq,
+            "gain": b.gain,
+            "q": b.q,
+            "kind": b.kind.label(),
+            "kind_key": kind_key(b.kind),
+            "on": b.kind != BandKind::Off,
+        })
+    };
+    preset.bands.iter().enumerate().map(band).collect()
+}
+
+/// The bands a listed preset would open with; nothing changes.
+fn preview(s: &Session, command: &Value) -> Result<Value, String> {
+    let name = command["name"].as_str().unwrap_or("");
+    let i = chosen(s, command, |e| s.state.is_installed(e)).unwrap_or_else(|| find_installed(s, name))?;
+    Ok(json!({"bands": bands(s.state.as_opened(i))}))
+}
+
 pub fn status(s: &Session) -> Value {
     let (state, snapshot) = (&s.state, &s.snapshot);
     let (settings, preset, current) = (state.settings(), state.preset(), state.current());
@@ -102,17 +124,6 @@ pub fn status(s: &Session) -> Value {
         Some(_) => "error",
         None => "disabled",
     };
-    let bands = preset.bands.iter().enumerate().map(|(i, b)| {
-        json!({
-            "index": i + 1,
-            "freq": b.freq,
-            "gain": b.gain,
-            "q": b.q,
-            "kind": b.kind.label(),
-            "kind_key": kind_key(b.kind),
-            "on": b.kind != BandKind::Off,
-        })
-    });
     let outputs = snapshot.outputs.iter().enumerate().map(|(i, o)| {
         json!({
             "index": i + 1,
@@ -177,7 +188,7 @@ pub fn status(s: &Session) -> Value {
             "opened": state.opened(),
             "modified": current.is_some_and(|i| state.is_modified(i)),
             "preamp": preset.preamp,
-            "bands": bands.collect::<Vec<_>>(),
+            "bands": bands(preset),
         },
         "outputs": outputs.collect::<Vec<_>>(),
         "apps": apps.collect::<Vec<_>>(),
@@ -417,6 +428,7 @@ pub fn answer(s: &mut Session, command: &Value) -> Value {
         "appearance" => Ok(s.appearance()),
         "status" => Ok(status(s)),
         "catalog" => Ok(catalog(s)),
+        "preview" => preview(s, command),
         name => change(s, name, command).map(|()| {
             s.check_state();
             status(s)

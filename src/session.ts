@@ -235,6 +235,28 @@ export function editBand(index: number, change: BandChange) {
   send(`band-${target}-${index}`, plan, change);
 }
 
+/** Whether the user is changing a band now. */
+export const editing = () => Object.keys(wanted()).some((key) => key.startsWith("band-"));
+
+/** The bands of the preset under the pointer, while there is one. */
+export const previewed = signal<Band[] | null>(null);
+let pointed = 0;
+
+/** Shows what a listed preset would sound like, or stops with `null`. */
+export async function preview(preset: Listed | null) {
+  const mine = ++pointed;
+  if (!preset) return previewed.set(null);
+  try {
+    const answer = JSON.parse(await Session.ask(JSON.stringify({ cmd: "preview", name: preset.name, file: preset.file })));
+    if (!answer.ok) throw new Error(answer.error);
+    if (mine === pointed) previewed.set(answer.data.bands);
+  } catch (error) {
+    if (mine !== pointed) return;
+    previewed.set(null);
+    refuse("preview", message(error));
+  }
+}
+
 export function setPreamp(preamp: number) {
   const target = opened();
   const plan: Plan<{ preamp: number }> = {

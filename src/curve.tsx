@@ -1,13 +1,15 @@
-import { Canvas, cleanup, computed, createAnimatedValue, effect, signal, token, View } from "nsh";
+import { Canvas, cleanup, computed, createAnimatedValue, effect, reduceMotion, signal, token, untracked, View } from "nsh";
+import type { AnimatedValue } from "nsh";
 import { Equalizer, Session } from "refect-native";
 import { copy, KINDS } from "./copy";
 import { shortHertz } from "./format";
-import { editBand, rate, status } from "./session";
+import { editBand, editing, opened, previewed, rate, status } from "./session";
 import type { Band } from "./session";
 
 const POINTS = 160;
 const RANGE = 24;
 const BARS = 24;
+const BANDS = 10;
 const REACH = 26;
 const FRAME = 33;
 /** Filters without a gain; their points stay on the zero line. */
@@ -18,12 +20,28 @@ function freqAt(share: number) {
   return 20 * 1000 ** share;
 }
 
+/** How far a band's halo grows while its range is at its loudest. */
+const HALO = 22;
+const FADE = 180;
+
+/** Springs to `to`, sooner for the lows than for the highs (`share` 0 to 1), so a change runs along the curve. */
+function flow(value: AnimatedValue, to: number, share: number) {
+  if (reduceMotion()) return value.set(to);
+  const stiffness = 320 - 210 * share;
+  value.spring(to, { stiffness, damping: 1.5 * Math.sqrt(stiffness) });
+}
+
+const fade = (value: AnimatedValue, to: number) => (reduceMotion() ? value.set(to) : void value.timing(to, { duration: FADE }));
+
 /** Where a spectrum bar sits; the engine's bars run from 40 Hz to 14 kHz. */
 const barAt = (bar: number) => shareOf(40 * 350 ** (bar / (BARS - 1)));
 const shareOf = (freq: number) => Math.log(freq / 20) / Math.log(1000);
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
+const barNear = (freq: number) => Math.round(clamp((Math.log(freq / 40) / Math.log(350)) * (BARS - 1), 0, BARS - 1));
 /** Where a gain sits, from 0 at the top to 1 at the bottom. */
 const depthOf = (db: number) => (1 - clamp(db, -RANGE, RANGE) / RANGE) / 2;
+
+const gainOf = (band: Band) => (GAINLESS.includes(band.kind_key) ? 0 : band.gain);
 
 /** The response over the live spectrum; its points are the bands. */
 export function Curve(props: { selected: number; onSelect: (index: number) => void }) {
@@ -34,15 +52,63 @@ export function Curve(props: { selected: number; onSelect: (index: number) => vo
   const size = signal({ width: 1, height: 1 });
   const look = () => status()?.look;
   const bands = () => (status()?.preset.bands ?? []).filter((band) => band.kind_key !== "off");
-  let held: { band: Band; x: number; y: number; across: boolean; along: boolean } | null = null;
+  /** A press on the preset open then: where it went down and is now, the bands it can take, and the one it holds with the place that one was seen at. */
+  type Press = {
+    opened: number | undefined;
+    bands: Band[];
+    x: number;
+    y: number;
+    now: { x: number; y: number };
+    lifted: boolean;
+    held: { band: Band; from: { x: number; y: number } } | null;
+    across: boolean;
+    along: boolean;
+  };
+  let press: Press | null = null;
+
+  const spots = Array.from({ length: BANDS }, (_, i) => ({ x: createAnimatedValue((i + 0.5) / BANDS), y: createAnimatedValue(0.5) }));
+  /** How far the curve of the preset under the pointer is from this one, and how much of it shows. */
+  const apart = Array.from({ length: POINTS }, () => createAnimatedValue(0));
+  const ghost = createAnimatedValue(0);
+  const solid = createAnimatedValue(1);
+  const lively = createAnimatedValue(1);
+
+  function depthsOf(shape: Band[]) {
+    const values = shape.flatMap((b) => [b.freq, b.gain, b.q, KINDS.findIndex((kind) => kind.key === b.kind_key)]);
+    const freqs = depths.map((_, i) => freqAt((i / (POINTS - 1)) * end()));
+    return Equalizer.response(0, values, freqs, rate()).map(depthOf);
+  }
+
+  /** What the curve is drawn from; other changes of the status leave its motion alone. */
+  const shape = computed(() => JSON.stringify(status() && { bypass: status()!.bypass, bands: status()!.preset.bands }));
+  const now = computed(() => JSON.parse(shape()) as { bypass: boolean; bands: Band[] } | null);
+  /** Where the curve is heading. */
+  const goal = computed(() => now() && (now()!.bypass ? depths.map(() => 0.5) : depthsOf(now()!.bands)));
+  // Under the user's hand it follows at once.
+  const move = (value: AnimatedValue, to: number, share: number) => (untracked(editing) ? value.set(to) : flow(value, to, share));
+
+  function moveSpot(band: Band, i: number) {
+    const share = shareOf(band.freq);
+    move(spots[i].x, share, share);
+    move(spots[i].y, depthOf(gainOf(band)), share);
+  }
 
   effect(() => {
-    const now = status();
-    if (!now) return;
-    const values = now.preset.bands.flatMap((b) => [b.freq, b.gain, b.q, KINDS.findIndex((kind) => kind.key === b.kind_key)]);
-    const freqs = depths.map((_, i) => freqAt((i / (POINTS - 1)) * end()));
-    const levels = Equalizer.response(0, values, freqs, rate());
-    depths.forEach((depth, i) => depth.set(now.bypass ? 0.5 : depthOf(levels[i])));
+    const to = goal();
+    if (!to) return;
+    depths.forEach((depth, i) => move(depth, to[i], i / (POINTS - 1)));
+    now()!.bands.forEach(moveSpot);
+    fade(lively, now()!.bypass ? 0.35 : 1);
+  });
+
+  // The preview parts from the curve as it is drawn, and folds back onto it.
+  effect(() => {
+    const [to, bands] = [goal(), previewed()];
+    if (!to) return;
+    fade(solid, bands ? 0.25 : 1);
+    fade(ghost, bands ? 1 : 0);
+    const aim = bands ? depthsOf(bands) : to;
+    apart.forEach((value, i) => move(value, aim[i] - to[i], i / (POINTS - 1)));
   });
 
   const shown = bars.map(() => 0);
@@ -55,33 +121,57 @@ export function Curve(props: { selected: number; onSelect: (index: number) => vo
         const level = levels[i] ?? 0;
         if (level === shown[i]) return;
         shown[i] = level;
-        bar.timing(level, { duration: FRAME });
+        if (untracked(reduceMotion)) bar.set(level);
+        else bar.timing(level, { duration: FRAME });
       });
     }, FRAME);
     cleanup(() => clearInterval(meter));
   });
 
-  const gainOf = (band: Band) => (GAINLESS.includes(band.kind_key) ? 0 : band.gain);
-  const place = (band: Band) => ({ x: shareOf(band.freq) * size().width, y: depthOf(gainOf(band)) * size().height });
-
-  function grab(x: number, y: number) {
-    const near = bands()
-      .map((band) => ({ band, away: Math.hypot(place(band).x - x, place(band).y - y) }))
+  /** Stops the points to see where they are drawn and takes the nearest; the others go on. */
+  async function grab(x: number, y: number) {
+    letGo();
+    const mine: Press = (press = { opened: opened(), bands: untracked(bands), x, y, now: { x, y }, lifted: false, held: null, across: false, along: false });
+    const seen = await Promise.all(spots.map((spot) => Promise.all([spot.x.stop(), spot.y.stop()])));
+    const { width, height } = untracked(size);
+    const near = mine.bands
+      .map((band) => ({ band, from: { x: seen[band.index - 1][0].value, y: seen[band.index - 1][1].value } }))
+      .map((point) => ({ ...point, away: Math.hypot(point.from.x * width - x, point.from.y * height - y) }))
       .sort((a, b) => a.away - b.away)[0];
-    held = near && near.away <= REACH ? { band: near.band, x, y, across: false, along: false } : null;
+    const current = press === mine && opened() === mine.opened;
+    if (current && near && near.away <= REACH) mine.held = near;
+    untracked(now)?.bands.forEach((band, i) => i + 1 !== press?.held?.band.index && moveSpot(band, i));
+    if (!current) return;
     if (near) props.onSelect(near.band.index);
+    drag(mine.now.x, mine.now.y);
+    if (mine.lifted) letGo();
   }
 
   /** Moves the held band as far as the pointer went; a direction not taken stays as it was. */
   function drag(x: number, y: number) {
-    if (!held) return;
-    const { band } = held;
-    held.across ||= x !== held.x;
-    held.along ||= y !== held.y && !GAINLESS.includes(band.kind_key);
-    const from = place(band);
-    const freq = Math.round(freqAt(clamp((from.x + x - held.x) / size().width, 0, 1)));
-    const gain = Math.round((1 - 2 * clamp((from.y + y - held.y) / size().height, 0, 1)) * RANGE * 10) / 10;
-    if (held.across || held.along) editBand(band.index, { ...(held.across && { freq }), ...(held.along && { gain }) });
+    if (!press) return;
+    if (opened() !== press.opened) return letGo();
+    press.now = { x, y };
+    if (!press.held) return;
+    const { band, from } = press.held;
+    press.across ||= x !== press.x;
+    press.along ||= y !== press.y && !GAINLESS.includes(band.kind_key);
+    const freq = Math.round(freqAt(clamp(from.x + (x - press.x) / size().width, 0, 1)));
+    const gain = Math.round((1 - 2 * clamp(from.y + (y - press.y) / size().height, 0, 1)) * RANGE * 10) / 10;
+    if (press.across || press.along) editBand(band.index, { ...(press.across && { freq }), ...(press.along && { gain }) });
+  }
+
+  /** Ends the press; the point it held goes to its place. */
+  function letGo() {
+    const index = press?.held?.band.index;
+    press = null;
+    if (index) moveSpot(untracked(now)!.bands[index - 1], index - 1);
+  }
+
+  /** A press let go before its point was found still counts. */
+  function release() {
+    if (press?.held) letGo();
+    else if (press) press.lifted = true;
   }
 
   return (
@@ -92,10 +182,10 @@ export function Curve(props: { selected: number; onSelect: (index: number) => vo
         accessibilityLabel={copy.curve}
         onLayout={(e) => size.set(e.bounds.size)}
         onStartShouldSetResponder={() => true}
-        onResponderGrant={(e) => grab(e.locationX, e.locationY)}
+        onResponderGrant={(e) => void grab(e.locationX, e.locationY)}
         onResponderMove={(e) => drag(e.locationX, e.locationY)}
-        onResponderRelease={() => (held = null)}
-        onResponderTerminate={() => (held = null)}
+        onResponderRelease={release}
+        onResponderTerminate={letGo}
       >
         <Canvas
           class="absolute inset-0"
@@ -130,25 +220,39 @@ export function Curve(props: { selected: number; onSelect: (index: number) => vo
               depths.forEach((depth, i) => cx.lineTo((i / (POINTS - 1)) * end() * width, depth.mul(height)));
               cx.lineTo(end() * width, height / 2);
               cx.closePath();
-              cx.globalAlpha = 0.08;
+              cx.globalAlpha = solid.mul(0.08);
               cx.fillStyle = token("foreground");
               cx.fill();
-              cx.globalAlpha = 1;
             }
+            cx.globalAlpha = solid;
             cx.strokeStyle = token(status()?.bypass ? "muted-foreground" : "foreground");
             cx.lineWidth = 3;
             cx.lineJoin = "round";
             cx.beginPath();
             depths.forEach((depth, i) => cx.lineTo((i / (POINTS - 1)) * end() * width, depth.mul(height)));
             cx.stroke();
+            cx.globalAlpha = ghost;
+            cx.strokeStyle = token("accent");
+            cx.beginPath();
+            apart.forEach((away, i) => cx.lineTo((i / (POINTS - 1)) * end() * width, depths[i].add(away).mul(height)));
+            cx.stroke();
           }}
         />
         <Canvas
           class="absolute inset-0"
-          draw={(cx) => {
+          draw={(cx, { width, height }) => {
             for (const band of bands()) {
-              const { x, y } = place(band);
+              const spot = spots[band.index - 1];
+              const [x, y] = [spot.x.mul(width), spot.y.mul(height)];
               const chosen = band.index === props.selected;
+              if (metered()) {
+                cx.globalAlpha = lively.mul(solid).mul(0.12);
+                cx.beginPath();
+                cx.arc(x, y, bars[barNear(band.freq)].mul(HALO).add(6), 0, Math.PI * 2);
+                cx.fillStyle = token("foreground");
+                cx.fill();
+              }
+              cx.globalAlpha = lively.mul(solid);
               cx.beginPath();
               cx.arc(x, y, chosen ? 9 : 6, 0, Math.PI * 2);
               cx.fillStyle = token(chosen ? "accent" : "background");
@@ -157,6 +261,7 @@ export function Curve(props: { selected: number; onSelect: (index: number) => vo
               cx.strokeStyle = token(chosen ? "background" : "foreground");
               cx.stroke();
             }
+            cx.globalAlpha = 1;
             cx.fillStyle = token("muted-foreground");
             cx.font = `12px ${token("font-sans")}`;
             cx.textBaseline = "top";

@@ -114,7 +114,9 @@ function presets(sent: Command[], load: () => string = () => "") {
     "refect-native": {
       "Session.ask": async (line: string) => {
         await new Promise((done) => setTimeout(done, 40));
-        sent.push(JSON.parse(line));
+        const command = JSON.parse(line);
+        if (command.cmd === "preview") return JSON.stringify({ ok: true, data: { bands: [] } });
+        sent.push(command);
         return answer;
       },
       "Catalog.load": async () => load(),
@@ -482,4 +484,68 @@ test("the keyboard keeps its place in the menus while the status changes", async
   await app.keyboard.press("enter");
   await app.waitUntil(() => sent.length === 2);
   expect(sent[1]).toEqual({ cmd: "output", name: "b" });
+});
+
+test("a preset under the pointer is asked for its bands, the open one is not", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Demo.tsx", { ...wide, modules: answering((command) => sent.push(JSON.parse(command))) });
+  await app.hover("text:Late Night >> nth=0");
+  await app.hover("Sennheiser HD 600");
+  await app.waitFor("refused");
+  expect(sent).toEqual([{ cmd: "preview", name: "Sennheiser HD 600", file: null }]);
+});
+
+test("a preview that arrives after the pointer left is dropped", async () => {
+  const app = await open("./test/Late.tsx", { ...wide, modules: { "refect-native": { "Session.ask": async () => {
+    await new Promise((done) => setTimeout(done, 300));
+    return JSON.stringify({ ok: true, data: { bands: [] } });
+  } } } });
+  await app.hover("Sennheiser HD 600");
+  await app.waitFor("previewing", { timeout: 2000 });
+  await app.hover("32 Hz");
+  await app.waitUntil(() => !app.shows("previewing"));
+  await app.hover("Desk Speakers");
+  await app.hover("32 Hz");
+  await app.wait(600);
+  expect(app.shows("previewing")).toBe(false);
+});
+
+test("a preview stays while another preset changes", async () => {
+  const app = await open("./test/Late.tsx", { ...wide, modules: { "refect-native": { "Session.ask": async () => JSON.stringify({ ok: true, data: { bands: [] } }) } } });
+  await app.hover("Sennheiser HD 600");
+  await app.waitFor("previewing", { timeout: 2000 });
+  await app.wait(600);
+  expect(app.shows("previewing")).toBe(true);
+});
+
+test("a point is taken where it is drawn while it still moves", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Switch.tsx", { width: 780, height: 740, clock: {}, modules: answering((command) => sent.push(JSON.parse(command))) });
+  app.clock!.pause();
+  while (!app.shows("switched")) await app.clock!.runFor(16);
+  await app.drag("id:curve", { x: 0, y: -60 });
+  await app.clock!.runFor(100);
+  expect(sent.length > 0 && sent.every((command) => command.cmd === "band" && [5, 6].includes(command.index as number))).toBe(true);
+});
+
+test("a scrolled list previews the preset under the pointer", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Long.tsx", { ...wide, modules: answering((command) => sent.push(JSON.parse(command))) });
+  await app.hover("Preset 2");
+  await app.waitUntil(() => sent.length === 1);
+  await app.wheel("Preset 2", { x: 0, y: 1500 });
+  await app.wait(300);
+  const last = Array.from({ length: 80 }, (_, i) => `Preset ${i}`).filter((name) => app.shows(name)).at(-3)!;
+  expect(last === "Preset 2").toBe(false);
+  await app.hover(last);
+  await app.waitUntil(() => sent.length === 2);
+  expect(sent.map((command) => command.name)).toEqual(["Preset 2", last]);
+});
+
+test("a drag ends when another preset opens", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Swap.tsx", { width: 780, height: 740, modules: answering((command) => sent.push(JSON.parse(command))) });
+  await app.drag("id:curve", { x: 0, y: -60 });
+  await app.wait(400);
+  expect(sent.length > 0 && sent.every((command) => command.opened === 3)).toBe(true);
 });

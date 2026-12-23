@@ -118,6 +118,14 @@ impl State {
         &self.preset
     }
 
+    /// What opening this preset gives: with its unsaved edits.
+    pub fn as_opened(&self, i: usize) -> &Preset {
+        if self.current == Some(i) {
+            return &self.preset;
+        }
+        self.drafts.get(&self.key(i)).unwrap_or(&self.entries[i].preset)
+    }
+
     /// Changes whenever another preset is opened, and stays while this one is edited, saved or reverted.
     pub fn opened(&self) -> u64 {
         self.opened
@@ -222,7 +230,7 @@ impl State {
         }
         self.stash_draft();
         self.origin = None;
-        let preset = self.drafts.get(&self.key(i)).unwrap_or(&self.entries[i].preset).clone();
+        let preset = self.as_opened(i).clone();
         self.open_preset(Some(i), preset);
     }
 

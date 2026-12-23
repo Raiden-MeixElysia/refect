@@ -212,6 +212,21 @@ fn the_preset_list_is_filtered_and_sorted_by_command() {
 }
 
 #[test]
+fn a_preview_gives_the_unsaved_edits_and_changes_nothing() {
+    let (_folder, mut s) = session("preview");
+    for (name, gain) in [("First", 3), ("Second", -3)] {
+        ask(&mut s, json!({"cmd": "new", "from": "flat"}));
+        ask(&mut s, json!({"cmd": "band", "index": 1, "gain": gain}));
+        ask(&mut s, json!({"cmd": "save", "name": name}));
+    }
+    ask(&mut s, json!({"cmd": "band", "index": 1, "gain": -9}));
+    let before = ask(&mut s, json!({"cmd": "select", "name": "First"}));
+    assert_eq!(ask(&mut s, json!({"cmd": "preview", "name": "Second"}))["bands"][0]["gain"], -9.0);
+    refuse(&mut s, json!({"cmd": "preview", "name": "Second", "file": "gone.json"}));
+    assert_eq!(ask(&mut s, json!({"cmd": "status"}))["preset"], before["preset"]);
+}
+
+#[test]
 fn outputs_switch_by_name_number_and_turn_and_open_their_link() {
     let (_folder, mut s) = session("outputs");
     assert_eq!(ask(&mut s, json!({"cmd": "output", "name": "HDMI label"}))["output"], "hdmi");

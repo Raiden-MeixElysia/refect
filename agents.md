@@ -17,7 +17,7 @@ Refect：系统级 10 段参数均衡器。分支 `elynsh-rewrite` 用 NSH 与 E
 - `git submodule update --init --depth 1`
 - `nsh check`
 - `nsh run`
-- `nsh test`，真实窗口用 `nsh test --target windows`
+- `nsh test App.test.tsx`，真实窗口加 `--target windows`；不带文件名会连 `vendor/ely` 的测试一起跑
 - `cargo test -p refect-core -p refect-dsp -p refect-audio -p refect-cli -p refect-native`
 - `refect-cli` 端到端：先 `cargo build -p refect-cli`，再设 `REFECT_CLI` 为其路径，运行 `cargo test -p refect-native --test cli -- --ignored the_client`；期间不能有 Refect 在运行
 - Linux 后端由 `.github/workflows/test.yml` 在无头 PipeWire 中测试

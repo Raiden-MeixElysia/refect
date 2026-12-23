@@ -1,5 +1,4 @@
-//! Refect's DSP core: RBJ biquads, frequency responses and preset formats.
-//! No audio I/O lives here, so the PipeWire engine and the UI share one definition of the EQ.
+//! Refect's DSP core, shared by the engines and the UI: RBJ biquads, frequency responses and preset formats.
 
 pub mod preset;
 

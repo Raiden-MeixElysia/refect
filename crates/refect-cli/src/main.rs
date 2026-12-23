@@ -1,5 +1,4 @@
-//! `refect-cli`: control a running Refect through its local socket, and create, import,
-//! inspect, export or delete saved presets offline.
+//! `refect-cli`: controls a running Refect over its local channel, and edits saved presets offline.
 
 use refect_core::control;
 use refect_core::presets::{self, Entry, Group};

@@ -257,7 +257,7 @@ export function EqualizerScreen() {
               <Scroll class={problems() !== "" ? "flex-1" : narrow() ? "flex-1 -mb-8" : "flex-1 -mb-12"} contentClass={`grow ${oneRow() ? "gap-12" : "gap-9"} ${narrow() ? "pb-8" : "pb-12"}`}>
                 <Header status={now()} narrow={narrow()} onSidebar={docked() ? null : () => (untracked(narrow) ? drawer.set(true) : pin(true))} />
                 {!plain() && (
-                  <View class={beside() ? "flex-1 min-h-[200px] flex-row gap-12" : "flex-1 min-h-[200px]"}>
+                  <View class={beside() ? "flex-1 min-h-[216px] flex-row gap-12" : "flex-1 min-h-[200px]"}>
                     <Curve selected={selected()} onSelect={(index) => selected.set(index)} />
                     {beside() && <Apps status={now()} beside />}
                   </View>

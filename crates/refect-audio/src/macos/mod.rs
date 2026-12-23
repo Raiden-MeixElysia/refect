@@ -9,9 +9,9 @@ use crate::engine::{Shared, failed};
 use objc2::rc::autoreleasepool;
 use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
 use route::{Route, Taps};
-use std::sync::atomic::{AtomicBool, Ordering::{Relaxed, Release}};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering::{Acquire, Relaxed, Release}};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 use system::mix;
@@ -60,13 +60,26 @@ impl Handle {
         self.shared.clone()
     }
 
-    /// The output Refect currently plays into.
+    /// The output Refect plays into, or will once it has started.
     pub fn device(&self) -> String {
-        self.device.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        lock(&self.device).clone()
     }
 
-    /// Plays into another output without restarting the engine.
+    /// Whether the engine still opens its first route, which waits while macOS asks the user for permission.
+    fn starting(&self) -> bool {
+        self.shared.state.load(Acquire) == 0
+    }
+
+    /// Plays into another output without restarting the engine; one that still starts opens it instead.
     pub fn set_device(&self, output: &str) -> Result<(), String> {
+        {
+            let mut device = lock(&self.device);
+            if self.starting() {
+                find(output)?;
+                *device = output.to_string();
+                return Ok(());
+            }
+        }
         let stopped = || failed("thread", "it has stopped");
         let (switch, _) = self.thread.as_ref().ok_or_else(stopped)?;
         let (reply, result) = channel();
@@ -86,7 +99,16 @@ impl std::ops::Deref for Handle {
 impl Drop for Handle {
     fn drop(&mut self) {
         if let Some((switch, thread)) = self.thread.take() {
-            drop(switch);
+            let starting = {
+                let _device = lock(&self.device);
+                drop(switch);
+                self.starting()
+            };
+            // The wait for permission has no end; a thread stopped before it plays never captures anything.
+            if starting {
+                eprintln!("refect: stopped before the engine had started");
+                return;
+            }
             if thread.join().is_err() {
                 eprintln!("refect: the audio thread panicked");
             }
@@ -94,12 +116,30 @@ impl Drop for Handle {
     }
 }
 
-/// Clears what only a running engine can do, however its thread ends.
+fn lock(device: &Mutex<String>) -> MutexGuard<'_, String> {
+    device.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Fails unless `output` is one Refect can play into.
+fn find(output: &str) -> Result<(), String> {
+    let known = system::outputs()?.outputs.iter().any(|o| o.name == output);
+    known.then_some(()).ok_or("not an output device".into())
+}
+
+/// Clears what only a playing engine can do, however its thread ends.
+struct Playing;
+
+impl Drop for Playing {
+    fn drop(&mut self) {
+        mix().stop();
+    }
+}
+
+/// Reports a panic of the audio thread.
 struct Running(Arc<Shared>);
 
 impl Drop for Running {
     fn drop(&mut self) {
-        mix().stop();
         if thread::panicking() {
             self.0.fail(failed("thread", "it panicked"));
         }
@@ -115,26 +155,48 @@ struct Engine<'a> {
 }
 
 impl Engine<'_> {
+    /// Plays into the output asked for, which may change while macOS asks for permission; `None` once stopped.
+    fn start(&self, switches: &Receiver<Switch>) -> Result<Option<Route>, String> {
+        loop {
+            let asked = lock(self.device).clone();
+            let snapshot = system::outputs()?;
+            let output = next_output(&snapshot, &asked, false).ok_or(NO_OUTPUT)?;
+            let prepared = autoreleasepool(|_| Route::prepare(self.taps, output, self.shared, &self.heard));
+            // Held until the engine runs, so that nobody stops it or chooses another output in between.
+            let mut device = lock(self.device);
+            if matches!(switches.try_recv(), Err(TryRecvError::Disconnected)) {
+                return Ok(None);
+            }
+            if *device != asked {
+                continue;
+            }
+            let route = prepared?;
+            route.play()?;
+            mix().playback = Some(route.uid.clone());
+            device.clone_from(&route.uid);
+            self.shared.state.store(1, Release);
+            return Ok(Some(route));
+        }
+    }
+
     fn open(&self, output: &str) -> Result<Route, String> {
-        let route = autoreleasepool(|_| Route::open(self.taps, output, self.shared, &self.heard))?;
+        let route = autoreleasepool(|_| Route::prepare(self.taps, output, self.shared, &self.heard))?;
+        route.play()?;
         mix().playback = Some(output.to_string());
-        *self.device.lock().unwrap_or_else(|e| e.into_inner()) = output.to_string();
+        *lock(self.device) = output.to_string();
         Ok(route)
     }
 
     /// Plays into the current output, or into another one when it is gone.
     fn reopen(&self, current: &str) -> Result<Route, String> {
         let snapshot = system::outputs()?;
-        self.open(next_output(&snapshot, current, current.is_empty()).ok_or(NO_OUTPUT)?)
+        self.open(next_output(&snapshot, current, false).ok_or(NO_OUTPUT)?)
     }
 
     /// Two routes would play everything twice, so the old one ends first and returns if the new one fails.
     fn switch(&self, old: Route, output: &str) -> (Result<Route, String>, Result<(), String>) {
-        let known = system::outputs().map(|snapshot| snapshot.outputs.iter().any(|o| o.name == output));
-        match known {
-            Ok(true) => {}
-            Ok(false) => return (Ok(old), Err("not an output device".into())),
-            Err(e) => return (Ok(old), Err(e)),
+        if let Err(e) = find(output) {
+            return (Ok(old), Err(e));
         }
         let before = old.uid.clone();
         drop(old);
@@ -151,8 +213,10 @@ fn run(shared: &Arc<Shared>, device: &Mutex<String>, switches: Receiver<Switch>)
     let taps = Taps::find().filter(|_| recent);
     let taps = taps.ok_or("Refect requires macOS 14.4 or later to capture system audio.")?;
     let engine = Engine { taps, shared, device, heard: Arc::default() };
-    let mut route = engine.reopen("")?;
-    shared.state.store(1, Release);
+    let started = engine.start(&switches).inspect_err(|_| lock(device).clear())?;
+    let Some(route) = started else { return Ok(()) };
+    let _playing = Playing;
+    let mut route = route;
     let (mut checked, mut silent_since) = (Instant::now(), None);
     loop {
         match switches.recv_timeout(CHECK) {

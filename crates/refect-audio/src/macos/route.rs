@@ -92,8 +92,8 @@ fn any<T: Message>(value: Retained<T>) -> Retained<AnyObject> {
 }
 
 impl Route {
-    /// Captures every app and plays into the output `uid`.
-    pub(super) fn open(taps: Taps, uid: &str, shared: &Arc<Shared>, heard: &Arc<AtomicBool>) -> Result<Route, String> {
+    /// Prepares to capture every app and play into the output `uid`; waits while macOS asks for permission.
+    pub(super) fn prepare(taps: Taps, uid: &str, shared: &Arc<Shared>, heard: &Arc<AtomicBool>) -> Result<Route, String> {
         let hal = |e: HalError| failed("route", e);
         let name = CFString::from_str(uid);
         let output = hal::translate(SYSTEM, kAudioHardwarePropertyTranslateUIDToDevice, &CFRetained::as_ptr(&name)).map_err(hal)?;
@@ -122,12 +122,18 @@ impl Route {
             adjusted,
             rate: 0.0,
         };
-        route.start(own, &apart, gains, shared, heard).map_err(|e| failed("route", e))?;
-        eprintln!("refect: playing into {uid} at {} Hz, {} apps captured apart", route.rate, apart.len());
+        route.connect(own, &apart, gains, shared, heard).map_err(|e| failed("route", e))?;
         Ok(route)
     }
 
-    fn start(
+    /// Silences the apps and plays them equalized instead.
+    pub(super) fn play(&self) -> Result<(), String> {
+        check(u32::from_be_bytes(*b"strt"), unsafe { AudioDeviceStart(self.device, self.callback) }).map_err(|e| failed("route", e))?;
+        eprintln!("refect: playing into {} at {} Hz, {} apps captured apart", self.uid, self.rate, self.tap_objects.len() - 1);
+        Ok(())
+    }
+
+    fn connect(
         &mut self,
         own: AudioObjectID,
         apart: &[AudioObjectID],
@@ -171,7 +177,6 @@ impl Route {
         check(u32::from_be_bytes(*b"proc"), unsafe {
             AudioDeviceCreateIOProcID(self.device, Some(render), self.io.cast(), NonNull::from(&mut self.callback))
         })?;
-        check(u32::from_be_bytes(*b"strt"), unsafe { AudioDeviceStart(self.device, self.callback) })?;
         Ok(())
     }
 

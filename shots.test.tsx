@@ -91,7 +91,7 @@ test("the manual's library picture", async () => {
 });
 
 test("the manual's narrow pictures", async () => {
-  const app = await open(DEMOS.dark, { width: 780, height: 820 });
+  const app = await open(DEMOS.dark, { width: 780, height: 860 });
   await app.waitFor("Late Night");
   await app.screenshot("docs/images/narrow.png");
   await app.press("label:Show presets sidebar");

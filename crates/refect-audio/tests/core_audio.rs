@@ -74,6 +74,8 @@ fn system_audio_is_equalized_bypassed_and_controlled_per_app() {
     let before = system::snapshot().unwrap();
     println!("{before:#?}");
     let engine = Handle::spawn();
+    // Refused whether or not the engine has started by now.
+    assert!(engine.set_device("missing").is_err());
     wait_for("the engine", || engine.status().state != 0);
     assert_eq!(engine.status().state, 1, "{:?}", engine.status());
     assert_eq!(engine.device(), before.default_sink);
@@ -112,6 +114,12 @@ fn system_audio_is_equalized_bypassed_and_controlled_per_app() {
 
     drop(engine);
     assert!(system::set_app_volume(id, 0.5).unwrap_err().contains("not running"));
+    assert_eq!(system::snapshot().unwrap().playback_sink, None);
+
+    let started = Instant::now();
+    drop(Handle::spawn());
+    assert!(started.elapsed() < Duration::from_secs(5), "stopping waited for the start");
+    std::thread::sleep(Duration::from_secs(3));
     assert_eq!(system::snapshot().unwrap().playback_sink, None);
     drop(player);
 }

@@ -3,8 +3,7 @@
 use crate::{Band, BandKind, Preset, DEFAULT_Q};
 use serde_json::Value;
 
-/// Imported files may carry more bands than the ten-fader interface (EasyEffects presets can
-/// have 30). Keep them all through parsing so the app can pick the most significant ones.
+/// Files may carry more than ten bands (EasyEffects up to 30); all are parsed so the most significant can be picked.
 const IMPORT_BAND_LIMIT: usize = 64;
 
 fn finite(v: Option<f32>, default: f32) -> f32 {

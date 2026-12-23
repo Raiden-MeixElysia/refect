@@ -176,6 +176,31 @@ fn from_pack(pack: &ThemePack, dark: bool) -> Palette {
     }
 }
 
+/// The window behind everything else is a little deeper than the theme when dark.
+fn page(c: &Palette, dark: bool) -> Color {
+    if dark { c.bg.mix(Color::BLACK, 0.25) } else { c.bg }
+}
+
+/// The accents of the built-in look, by the name they are saved under.
+pub fn accents(dark: bool) -> Value {
+    let all = [Accent::Amber, Accent::Blue, Accent::Teal, Accent::Rose];
+    all.map(|accent| json!({"id": accent, "color": accent_color(accent, dark).qml()})).into_iter().collect()
+}
+
+/// Every theme's id, name and five preview colors; the first is the built-in look.
+pub fn previews(accent: Accent, dark: bool) -> Value {
+    let c = builtin(accent, dark);
+    let preview = |id: &str, name: &str, colors: [Color; 5]| json!({"id": id, "name": name, "colors": colors.map(Color::qml).to_vec()});
+    let own = preview("", "", [page(&c, dark), c.panel, c.panel_hi, c.accent, c.ok]);
+    let packs = themes::THEMES.iter().map(|pack| {
+        let c = from_pack(pack, dark);
+        let src = if dark { &pack.dark } else { &pack.light };
+        let tint = |text: &str| hex(text).unwrap_or_else(|| panic!("theme {} has the tint {text:?}", pack.id));
+        preview(pack.id, pack.name, [page(&c, dark), c.panel, c.panel_hi, tint(src.tint1), tint(src.tint2)])
+    });
+    std::iter::once(own).chain(packs).collect()
+}
+
 /// Why the saved theme cannot be shown, if it cannot.
 pub fn theme_error(settings: &Settings) -> Option<String> {
     let id = &settings.theme_pack;
@@ -203,7 +228,7 @@ pub fn data(settings: &Settings, omarchy: Option<&Omarchy>, around: Surroundings
     let (dark, c) = resolve(settings, omarchy, around.system_dark);
     let pack = themes::find(&settings.theme_pack);
     let ink = if c.accent.luminance() > 0.32 { c.bg.mix(Color::BLACK, 0.65) } else { c.on_knob };
-    let page = if dark { c.bg.mix(Color::BLACK, 0.25) } else { c.bg };
+    let page = page(&c, dark);
     let corner_factor = match settings.corner {
         CornerStyle::Sharp => 0.4f32,
         CornerStyle::Default => 1.0,
@@ -273,6 +298,21 @@ mod tests {
                 assert_eq!(data["dark"], theme == ThemeMode::Dark);
                 assert!(data["colors"].as_object().unwrap().values().all(|c| c.as_str().unwrap().len() == 9));
             }
+        }
+    }
+
+    #[test]
+    fn every_theme_has_a_preview_in_light_and_dark() {
+        for dark in [false, true] {
+            let previews = previews(Accent::Blue, dark);
+            assert_eq!(previews.as_array().unwrap().len(), 47);
+            for preview in previews.as_array().unwrap() {
+                let theme = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+                let pack = preview["id"].as_str().unwrap();
+                let settings = Settings { theme, theme_pack: pack.into(), accent: Accent::Blue, ..Settings::default() };
+                assert_eq!(preview["colors"][0], data(&settings, None, AROUND)["colors"]["page"], "{pack}");
+            }
+            assert_eq!(accents(dark)[1], json!({"id": "blue", "color": previews[0]["colors"][3]}));
         }
     }
 

@@ -3,10 +3,45 @@
 use crate::session::Session;
 use refect_audio::{AppStream, Snapshot};
 use refect_core::presets::{BANDS, Entry, Group};
+use refect_core::settings::{SCALE_RANGE, Settings};
+use refect_core::themes;
 use refect_dsp::{BandKind, Preset};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
+
+/// The settings that only change how the window looks.
+const LOOK: [&str; 13] = [
+    "theme", "theme_pack", "accent", "font", "text_size", "user_scale", "corner", "show_grid", "show_preamp", "fill_curve", "show_spectrum",
+    "viz", "sidebar_animation",
+];
+
+pub fn look(settings: &Settings) -> Value {
+    let all = json!(settings);
+    LOOK.iter().map(|&key| (key.to_string(), all[key].clone())).collect()
+}
+
+/// Changes the given look settings together, or none of them.
+fn change_look(s: &mut Session, set: &Value) -> Result<(), String> {
+    let set = set.as_object().ok_or("settings to change are required")?;
+    if let Some(key) = set.keys().find(|key| !LOOK.contains(&key.as_str())) {
+        return Err(format!("unknown setting \"{key}\""));
+    }
+    if let Some(id) = set.get("theme_pack").and_then(Value::as_str).filter(|id| !id.is_empty() && themes::find(id).is_none()) {
+        return Err(format!("Could not find theme {id}."));
+    }
+    let mut next = json!(s.state.settings());
+    for (key, value) in set {
+        next[key] = value.clone();
+    }
+    let next: Settings = serde_json::from_value(next).map_err(|e| format!("invalid setting: {e}"))?;
+    if !(SCALE_RANGE.0..=SCALE_RANGE.1).contains(&next.user_scale) {
+        return Err(format!("user_scale must be between {} and {}", SCALE_RANGE.0, SCALE_RANGE.1));
+    }
+    s.state.change_settings(|settings| *settings = next)?;
+    s.check_theme();
+    Ok(())
+}
 
 fn kind_key(kind: BandKind) -> &'static str {
     match kind {
@@ -103,7 +138,9 @@ pub fn status(s: &Session) -> Value {
         "auto_preamp": settings.auto_preamp,
         "creating": state.is_creating(),
         "autoload": settings.autoload,
+        "linked": state.is_linked(&selected),
         "auto_output": settings.auto_output,
+        "look": look(settings),
         "preset_list": {
             "filter": settings.preset_filter,
             "sort": settings.preset_sort,
@@ -277,10 +314,18 @@ fn change(s: &mut Session, name: &str, command: &Value) -> Result<(), String> {
             s.state.set_bypass(on.unwrap_or(!s.state.bypass()));
             Ok(())
         }
+        "settings" => change_look(s, &command["set"]),
         "auto-preamp" => s.state.set_auto_preamp(on.unwrap_or(!s.state.settings().auto_preamp)),
         "autoload" if command["clear"] == true => s.state.clear_autoload(),
         "autoload" => {
             let query = text("preset");
+            let output = match command.get("output") {
+                None => s.output(),
+                Some(name) => name.as_str().filter(|name| !name.is_empty()).ok_or("output must be the name of an output")?.to_owned(),
+            };
+            if command["open"] == true {
+                return s.state.link_open(&output);
+            }
             let linked = if command["off"] == true {
                 None
             } else if query.eq_ignore_ascii_case("flat") {
@@ -289,7 +334,6 @@ fn change(s: &mut Session, name: &str, command: &Value) -> Result<(), String> {
                 let i = find_installed(s, query)?;
                 Some(s.state.entries()[i].preset.name.clone())
             };
-            let output = s.output();
             s.state.set_autoload(&output, linked.as_deref())
         }
         "reset" | "revert" => {

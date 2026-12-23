@@ -2,12 +2,14 @@
 
 pub mod catalog;
 pub mod commands;
+mod folder;
 pub mod session;
 
 use nsh_core::element::blocking;
 use nsh_core::prelude::*;
-use refect_core::appearance::Surroundings;
+use refect_core::appearance::{self, Surroundings};
 use refect_core::paths;
+use refect_core::settings::Settings;
 use refect_core::state::State;
 use refect_dsp::{Band, BandKind, Preset, response};
 use session::Running;
@@ -79,6 +81,32 @@ impl Session {
     pub async fn ask(command: String) -> Result<String, String> {
         let ask = running().as_ref().map(|running| running.ask(command)).ok_or("the session has not started")?;
         blocking(ask).await.map_err(|e| e.to_string())
+    }
+
+    /// Every theme's id, name and five preview colors in JSON; the first is the built-in look with this accent.
+    pub fn themes(accent: String, dark: bool) -> Result<String, String> {
+        let accent = serde_json::from_value(accent.into()).map_err(|e| format!("invalid accent: {e}"))?;
+        Ok(appearance::previews(accent, dark).to_string())
+    }
+
+    /// The accents of the built-in look in JSON.
+    pub fn accents(dark: bool) -> String {
+        appearance::accents(dark).to_string()
+    }
+
+    /// The look before anything was changed, in JSON.
+    pub fn default_look() -> String {
+        commands::look(&Settings::default()).to_string()
+    }
+
+    /// Shows the folder that holds the settings and saved presets in the file manager.
+    pub async fn open_folder() -> Result<(), String> {
+        let open = || {
+            let dir = paths::config_dir()?;
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            folder::show(&dir)
+        };
+        blocking(open).await.map_err(|e| e.to_string())?
     }
 
     /// How often the status changed; 0 before the first.

@@ -166,7 +166,7 @@ impl Session {
     pub(crate) fn check_state(&mut self) {
         let unread = self.state.errors().collect::<Vec<_>>().join(" ");
         self.report("presets", (!unread.is_empty()).then_some(unread));
-        self.report("autoload", self.state.link_error());
+        self.report("autoload", self.state.link_error(&self.output()));
         self.report("theme", appearance::theme_error(self.state.settings()));
     }
 
@@ -321,7 +321,7 @@ impl Session {
         true
     }
 
-    fn check_theme(&mut self) -> bool {
+    pub(crate) fn check_theme(&mut self) -> bool {
         if self.state.settings().theme != ThemeMode::Omarchy {
             self.report("omarchy", None);
             return self.omarchy_stamp.take().is_some();
@@ -571,6 +571,55 @@ mod tests {
             default_sink: default.into(),
             route_error: None,
         })
+    }
+
+    const OMARCHY_DIR: &str = "refect-omarchy-live";
+
+    #[test]
+    fn the_look_follows_omarchy_while_its_theme_changes_leaves_and_returns() {
+        let dir = std::env::temp_dir().join(format!("{OMARCHY_DIR}-{}", std::process::id()));
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", "session::tests::omarchy_changes_reach_the_look", "--ignored"]);
+        let output = child.env("XDG_STATE_HOME", &dir).env("HOME", &dir).output().unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    #[ignore = "needs the environment the test above gives it"]
+    fn omarchy_changes_reach_the_look() {
+        let dir = PathBuf::from(std::env::var_os("XDG_STATE_HOME").unwrap());
+        assert!(dir.to_string_lossy().contains(OMARCHY_DIR));
+        let colors = dir.join("omarchy/current/theme/colors.toml");
+        std::fs::create_dir_all(colors.parent().unwrap()).unwrap();
+        let write = |color: &str| std::fs::write(&colors, format!("background = \"{color}\"")).unwrap();
+        write("#101418");
+        let mut s = session("omarchy");
+        s.state.change_settings(|settings| settings.theme = ThemeMode::Omarchy).unwrap();
+        let (view, stop) = (s.view.clone(), AtomicBool::new(false));
+        let (events, received) = channel();
+        let shows = |text: &str| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !view.status().1.contains(text) {
+                assert!(Instant::now() < deadline, "never showed {text}: {}", view.status().1);
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        thread::scope(|scope| {
+            // Ends the session even when an assertion fails.
+            let (events, stop) = (events, &stop);
+            scope.spawn(move || s.run(&received, stop));
+            shows("#ff101418");
+            write("#fafafa");
+            shows("#fffafafa");
+            std::fs::remove_file(&colors).unwrap();
+            shows("Could not read Omarchy theme");
+            write("#203040");
+            shows("#ff203040");
+            assert!(view.status().1.contains("\"error\":null"));
+            events.send(Event::Stop).unwrap();
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

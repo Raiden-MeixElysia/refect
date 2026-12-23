@@ -177,7 +177,31 @@
     7. `commands.rs` `add`：校验前先 `trim`，首尾的控制字符会被接受
     8. `catalog.rs`：索引写缓存前不检查空 id 与重复 id
     9. `presets.rs` `read_saved`：`catalog_id` 类型错误被 `.ok()` 吞掉，预设静默变成用户预设
-- [ ] T7 设置、外观、46 套主题、Omarchy 跟随、关于
+- [!] T7 设置、外观、46 套主题、Omarchy 跟随、关于
+  - 设置是主区域的一页，从侧栏进入；分外观、均衡器、预设、关于四组，不写说明文字
+  - 控制通道新增 `settings`（只收外观与图形字段，全部有效才写入）；`autoload` 新增 `open` 与 `output`；状态 JSON 新增 `look` 与 `linked`；原有字段与命令不变
+  - 恢复默认按默认值发 `settings`，与其他外观改动合并，后选的不会被覆盖；每个输出的关联各走一条通道，清除全部等于逐个取消，可能只成功一部分，失败的会报错
+  - 窗口配色取自状态 JSON 的 `appearance`，与 Omarchy 面板同源；用 `setTheme` 整体替换，ELY 控件随之变色；`themes/refect.json` 只用于会话就绪前
+  - 次要文字用正文色与 `faint` 混合：部分主题的 `muted` 与正文同色，分不出层级
+  - 主题用可搜索的色带画廊，不用下拉框：README 要求预览色带，ELY `Select` 与 `Combobox` 不能自绘行；T12 改 `docs/THEMES.md`
+  - Omarchy 选项与圆角只在 Linux 显示：ELY 的圆角是常量，圆角设置只影响 Omarchy 面板
+  - 字体只列 Sans 与 Mono：仓库没有 Poppins 与 Noto 字体文件；旧设置里的这两个值保留，系统装有该字体时生效
+  - 文字大小用 `setFontScale`，等于 1 时跟随系统；`user_scale` 从旧设置读取并相乘，缩放快捷键不在 T7
+  - 侧栏动画开关归 T10；自动跟随输出的开关归 T8；检查更新归 T11
+  - 关联按预设名称保存（旧格式），同名预设取第一个；打开的不是第一个时拒绝关联并说明；关联前重读目录
+  - 只有未改动的内置平直能关联为 `Flat`；用户存了名为 Flat 的预设后，`Flat` 关联改指它（旧行为）
+  - 使用命名主题或 Omarchy 时，强调色一栏显示它的颜色与 `From <theme>`
+  - 旧设置里的 Poppins、Noto 与非 Linux 上的 Omarchy，只在正在使用时列为选项
+  - 打开配置目录用 `ShellExecuteW`、`open`、`xdg-open`，成功只表示系统接受了请求；不用 `openPath`：它实测要求 `fs.read` 授权，授权只认固定根目录，且一旦声明就要列全其他权限
+  - 本机真实会话与声音：换主题、明暗、字号、频谱样式，已保存到 `settings.json`；浅色、深色截图已看；headless 26 项通过
+  - 未测：Omarchy 真机跟随；打开配置目录的成功路径（会在桌面弹出文件管理器），失败路径有测试
+  - `docs/CLI.md` 与 `docs/JSON.md` 补写 `settings`、`look`、`linked` 与 `autoload` 的新字段，归 T12；`app/src/appearance_parity.rs` 的 `set_var` 随旧应用在 T12 删除
+  - CI run 51307966275：Linux 与 Windows 通过；macOS 没有分到机器，未测。该次之后只改过 TSX
+  - 未解决（第 3 轮复审）：
+    1. `state.rs` `link_open`：重读目录后只按文件路径认定打开的预设；同一文件在外部被换成另一个预设时，会关联到新的那个
+    2. `session.ts`、`state.rs` `save_as`：另存不递增 `opened`；命令行另存后，窗口旧状态发出的关联会落到新预设（与 T6 第 3 条同源）
+    3. `session.ts`：手动前级与自动前级各走一条通道；等待中的手动调整可能晚于开启自动前级执行，把它关掉
+    4. `session.rs` 的 Omarchy 子测试：单独运行且 `XDG_STATE_HOME` 指向名称含 `refect-omarchy-live` 的已有目录时，会删除该目录
 - [ ] T8 多级菜单（含自动跟随系统输出的开关）：开启延时、关闭延时、安全三角区；次要控件按意图显示
 - [ ] T9 动效：预设切换时曲线形变、悬停预设时预览曲线、旁路压平、频谱随声响应；遵守减少动态效果
 

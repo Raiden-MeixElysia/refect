@@ -269,3 +269,78 @@ test("the title's keys name the preset they were pressed for", async () => {
   await new Promise((done) => setTimeout(done, 300));
   expect(sent.map(({ cmd, opened }) => [cmd, opened])).toEqual([["revert", 3], ["save", 3]]);
 });
+
+test("a theme is found by name and chosen", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Demo.tsx", { ...wide, modules: presets(sent) });
+  await app.press("SETTINGS");
+  await app.waitFor("label:Vercel");
+  await app.type("label:Search themes", "drac");
+  await app.waitFor("label:Dracula");
+  expect(app.shows("label:Vercel")).toBe(false);
+  await app.press("label:Dracula");
+  await new Promise((done) => setTimeout(done, 200));
+  expect(sent).toEqual([{ cmd: "settings", set: { theme_pack: "dracula" } }]);
+});
+
+test("a refused setting leaves its switch at the real value", async () => {
+  const sent: string[] = [];
+  const app = await open("./test/Demo.tsx", { ...wide, modules: answering((command) => sent.push(command)) });
+  await app.press("SETTINGS");
+  await app.press("label:Grid");
+  await app.waitFor("refused");
+  await app.press("label:Grid");
+  await new Promise((done) => setTimeout(done, 200));
+  expect(sent.map((command) => JSON.parse(command).set)).toEqual([{ show_grid: false }, { show_grid: false }]);
+});
+
+test("a theme chosen after a reset wins over it", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Demo.tsx", { ...wide, modules: presets(sent) });
+  await app.press("SETTINGS");
+  await app.press("label:Dracula");
+  await app.press("RESET TO DEFAULTS");
+  await app.press("label:Nord");
+  await new Promise((done) => setTimeout(done, 400));
+  expect(sent.every((command) => command.cmd === "settings")).toBe(true);
+  expect((sent[sent.length - 1].set as Record<string, unknown>).theme_pack).toBe("nord");
+});
+
+test("one refused link leaves another output's link to be removed", async () => {
+  const sent: Command[] = [];
+  const modules = {
+    "refect-native": {
+      "Session.ask": async (line: string) => {
+        const command = JSON.parse(line);
+        sent.push(command);
+        await new Promise((done) => setTimeout(done, 300));
+        return JSON.stringify(command.open ? { ok: false, error: "refused" } : { ok: true, data: { apps: [], outputs: [] } });
+      },
+    },
+  };
+  const app = await open("./test/Unlinked.tsx", { ...wide, modules });
+  await app.press("SETTINGS");
+  await app.press("label:Auto-load this preset for Studio Monitors");
+  await app.press("label:Remove link for Headphones");
+  await app.waitFor("refused");
+  await new Promise((done) => setTimeout(done, 400));
+  expect(sent).toEqual([{ cmd: "autoload", output: "a", open: true, opened: 3 }, { cmd: "autoload", output: "b", off: true }]);
+});
+
+test("clearing every link sends one command for each output", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Demo.tsx", { ...wide, modules: presets(sent) });
+  await app.press("SETTINGS");
+  await app.press("CLEAR ALL");
+  await new Promise((done) => setTimeout(done, 400));
+  expect(sent).toEqual([{ cmd: "autoload", off: true, output: "a" }, { cmd: "autoload", off: true, output: "b" }]);
+});
+
+test("an output's link is removed from the list", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Demo.tsx", { ...wide, modules: presets(sent) });
+  await app.press("SETTINGS");
+  await app.press("label:Remove link for Headphones");
+  await new Promise((done) => setTimeout(done, 200));
+  expect(sent).toEqual([{ cmd: "autoload", off: true, output: "b" }]);
+});

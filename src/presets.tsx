@@ -83,7 +83,7 @@ export function DeleteDialog(props: { preset: Listed | null; onClose: () => void
 }
 
 /** The user's presets, and the way to more of them. */
-export function Sidebar(props: { status: Status; onBrowse: () => void; onOpen: () => void }) {
+export function Sidebar(props: { status: Status; onBrowse: () => void; onSettings: () => void; onOpen: () => void }) {
   const query = signal("");
   const leaving = signal<Listed | null>(null);
   const rows = computed(() => rowsOf(props.status.library, query()));
@@ -122,6 +122,7 @@ export function Sidebar(props: { status: Status; onBrowse: () => void; onOpen: (
       <View class="gap-3">
         <Button label={copy.newPreset} variant="primary" onPress={create} />
         <Button label={copy.library} variant="quiet" onPress={props.onBrowse} />
+        <Button label={copy.settings} variant="quiet" onPress={props.onSettings} />
       </View>
     </View>
   );

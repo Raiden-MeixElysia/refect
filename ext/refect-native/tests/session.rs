@@ -3,7 +3,8 @@
 use refect_audio::{AppStream, OutputDevice, Snapshot};
 use refect_core::appearance::Surroundings;
 use refect_core::state::State;
-use refect_native::commands::answer;
+use refect_core::settings::Settings;
+use refect_native::commands::{answer, look};
 use refect_native::session::Session;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -56,8 +57,8 @@ fn status_keeps_every_field_the_panel_and_scripts_read() {
     assert_eq!(
         keys(&status),
         [
-            "appearance", "apps", "auto_output", "auto_preamp", "autoload", "bypass", "creating", "engine", "error", "library", "output",
-            "output_label", "outputs", "preset", "preset_list", "underruns"
+            "appearance", "apps", "auto_output", "auto_preamp", "autoload", "bypass", "creating", "engine", "error", "library", "linked",
+            "look", "output", "output_label", "outputs", "preset", "preset_list", "underruns"
         ]
     );
     assert_eq!(keys(&status["preset"]), ["bands", "current", "group", "modified", "name", "opened", "preamp"]);
@@ -68,6 +69,84 @@ fn status_keeps_every_field_the_panel_and_scripts_read() {
     assert_eq!(status["preset_list"], json!({"filter": "all", "sort": "library", "compact": true}));
     assert_eq!(status["engine"], "disabled");
     assert_eq!(status["library"][0]["group_key"], "autoeq");
+}
+
+#[test]
+fn look_settings_change_together_or_not_at_all() {
+    let (folder, mut s) = session("look");
+    let status = ask(&mut s, json!({"cmd": "settings", "set": {"theme": "light", "theme_pack": "", "accent": "rose", "viz": "line"}}));
+    assert_eq!(status["look"]["accent"], "rose");
+    assert_eq!((&status["appearance"]["dark"], &status["appearance"]["theme_pack"]), (&json!(false), &json!("")));
+    assert_eq!(refuse(&mut s, json!({"cmd": "settings", "set": {"theme_pack": "gone"}})), "Could not find theme gone.");
+    refuse(&mut s, json!({"cmd": "settings", "set": {"viz": "bars", "accent": "plaid"}}));
+    refuse(&mut s, json!({"cmd": "settings", "set": {"viz": "bars", "autoload": {}}}));
+    refuse(&mut s, json!({"cmd": "settings"}));
+    assert_eq!(State::open(folder.0.clone()).settings(), s.state.settings());
+    assert_eq!(ask(&mut s, json!({"cmd": "status"}))["look"]["viz"], "line");
+    refuse(&mut s, json!({"cmd": "settings", "set": {"user_scale": 9}}));
+    let reset = ask(&mut s, json!({"cmd": "settings", "set": look(&Settings::default())}));
+    let mut expected = s.state.settings().clone();
+    expected.reset_look();
+    assert_eq!(s.state.settings(), &expected);
+    assert_eq!((&reset["look"]["viz"], &reset["look"]["theme_pack"]), (&json!("bars"), &json!("vercel")));
+}
+
+#[test]
+fn the_open_preset_is_linked_to_the_output_the_window_shows() {
+    let (_folder, mut s) = session("open-link");
+    let link = |output: &str| json!({"cmd": "autoload", "open": true, "output": output});
+    ask(&mut s, json!({"cmd": "new", "from": "flat"}));
+    assert_eq!(refuse(&mut s, link("hdmi")), "Save this preset before linking it to an output.");
+    ask(&mut s, json!({"cmd": "save", "name": "Desk"}));
+    ask(&mut s, link("hdmi"));
+    assert_eq!(ask(&mut s, link("usb"))["autoload"], json!({"hdmi": "Desk", "usb": "Desk"}));
+    let left = ask(&mut s, json!({"cmd": "autoload", "off": true, "output": "hdmi"}));
+    assert_eq!(left["autoload"], json!({"usb": "Desk"}));
+    refuse(&mut s, json!({"cmd": "autoload", "off": true, "output": 123}));
+    refuse(&mut s, json!({"cmd": "autoload", "off": true, "output": ""}));
+    assert_eq!(s.state.settings().autoload.len(), 1);
+}
+
+#[test]
+fn only_the_preset_a_link_opens_counts_as_linked() {
+    let (folder, mut s) = session("linked");
+    ask(&mut s, json!({"cmd": "output", "name": "usb"}));
+    let link = json!({"cmd": "autoload", "open": true, "output": "usb"});
+    assert_eq!(ask(&mut s, link.clone())["autoload"], json!({"usb": "Flat"}));
+    ask(&mut s, json!({"cmd": "save", "name": "Écho"}));
+    assert_eq!(ask(&mut s, link.clone())["linked"], true);
+    assert_eq!(ask(&mut s, json!({"cmd": "save", "name": "écho"}))["linked"], false);
+    let file = |s: &Session| s.state.entries()[s.state.current().unwrap()].file().unwrap().to_string();
+    std::fs::remove_file(folder.0.join("presets").join(file(&s))).unwrap();
+    assert_eq!(refuse(&mut s, link), "Preset écho is no longer available.");
+    assert_eq!(ask(&mut s, json!({"cmd": "status"}))["linked"], false);
+}
+
+#[test]
+fn only_the_untouched_built_in_flat_response_is_linked_as_flat() {
+    let (folder, mut s) = session("flat");
+    let link = json!({"cmd": "autoload", "open": true, "output": "usb"});
+    ask(&mut s, json!({"cmd": "band", "index": 1, "gain": 5}));
+    assert_eq!(refuse(&mut s, link.clone()), "Save this preset before linking it to an output.");
+    ask(&mut s, json!({"cmd": "save", "name": "Flat"}));
+    ask(&mut s, json!({"cmd": "new", "from": "copy"}));
+    std::fs::remove_file(folder.0.join("presets/flat.json")).unwrap();
+    ask(&mut s, json!({"cmd": "rescan"}));
+    ask(&mut s, json!({"cmd": "cancel-new"}));
+    assert_eq!(refuse(&mut s, link), "Preset Flat is no longer available.");
+    assert!(s.state.settings().autoload.is_empty());
+}
+
+#[test]
+fn a_preset_behind_another_of_its_name_is_not_linked() {
+    let (folder, mut s) = session("shadowed");
+    ask(&mut s, json!({"cmd": "save", "name": "Desk"}));
+    let presets = folder.0.join("presets");
+    std::fs::copy(presets.join("desk.json"), presets.join("z.json")).unwrap();
+    ask(&mut s, json!({"cmd": "rescan"}));
+    ask(&mut s, json!({"cmd": "select", "name": "Desk", "file": "z.json"}));
+    let refusal = refuse(&mut s, json!({"cmd": "autoload", "open": true, "output": "usb"}));
+    assert!(refusal.starts_with("Could not link Desk: another preset with this name comes first."), "{refusal}");
 }
 
 #[test]

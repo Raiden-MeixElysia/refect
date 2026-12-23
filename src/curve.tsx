@@ -1,4 +1,4 @@
-import { Canvas, cleanup, createAnimatedValue, effect, signal, token, View } from "nsh";
+import { Canvas, cleanup, computed, createAnimatedValue, effect, signal, token, View } from "nsh";
 import { Equalizer, Session } from "refect-native";
 import { copy, KINDS } from "./copy";
 import { shortHertz } from "./format";
@@ -32,6 +32,7 @@ export function Curve(props: { selected: number; onSelect: (index: number) => vo
   const end = () => Math.min(1, shareOf(rate() / 2));
   const bars = Array.from({ length: BARS }, () => createAnimatedValue(0));
   const size = signal({ width: 1, height: 1 });
+  const look = () => status()?.look;
   const bands = () => (status()?.preset.bands ?? []).filter((band) => band.kind_key !== "off");
   let held: { band: Band; x: number; y: number; across: boolean; along: boolean } | null = null;
 
@@ -45,16 +46,20 @@ export function Curve(props: { selected: number; onSelect: (index: number) => vo
   });
 
   const shown = bars.map(() => 0);
-  const meter = setInterval(() => {
-    const levels = Session.spectrum();
-    bars.forEach((bar, i) => {
-      const level = levels[i] ?? 0;
-      if (level === shown[i]) return;
-      shown[i] = level;
-      bar.timing(level, { duration: FRAME });
-    });
-  }, FRAME);
-  cleanup(() => clearInterval(meter));
+  const metered = computed(() => look()?.show_spectrum === true);
+  effect(() => {
+    if (!metered()) return;
+    const meter = setInterval(() => {
+      const levels = Session.spectrum();
+      bars.forEach((bar, i) => {
+        const level = levels[i] ?? 0;
+        if (level === shown[i]) return;
+        shown[i] = level;
+        bar.timing(level, { duration: FRAME });
+      });
+    }, FRAME);
+    cleanup(() => clearInterval(meter));
+  });
 
   const gainOf = (band: Band) => (GAINLESS.includes(band.kind_key) ? 0 : band.gain);
   const place = (band: Band) => ({ x: shareOf(band.freq) * size().width, y: depthOf(gainOf(band)) * size().height });
@@ -96,10 +101,40 @@ export function Curve(props: { selected: number; onSelect: (index: number) => vo
           class="absolute inset-0"
           draw={(cx, { width, height }) => {
             const step = (barAt(1) - barAt(0)) * width;
-            cx.fillStyle = token("muted");
-            bars.forEach((bar, i) => cx.fillRect(barAt(i) * width - step / 2 + 3, bar.mul(-height).add(height), step - 6, bar.mul(height)));
+            const viz = look()?.viz;
+            if (metered() && viz === "line") {
+              cx.strokeStyle = token("chart-4");
+              cx.lineWidth = 2;
+              cx.beginPath();
+              bars.forEach((bar, i) => cx.lineTo(barAt(i) * width, bar.mul(-height).add(height)));
+              cx.stroke();
+            } else if (metered()) {
+              const [foot, share] = viz === "mirror" ? [height / 2, height / 2] : [height, height];
+              cx.fillStyle = token("muted");
+              bars.forEach((bar, i) => cx.fillRect(barAt(i) * width - step / 2 + 3, bar.mul(-share).add(foot), step - 6, bar.mul(height)));
+            }
             cx.fillStyle = token("border");
             cx.fillRect(0, height / 2, width, 1);
+            if (look()?.show_grid) {
+              TICKS.slice(1, -1).forEach((freq) => cx.fillRect(shareOf(freq) * width, 0, 1, height));
+              [-RANGE / 2, RANGE / 2].forEach((db) => cx.fillRect(0, depthOf(db) * height, width, 1));
+            }
+            const preamp = status()?.preset.preamp ?? 0;
+            if (look()?.show_preamp && !status()?.bypass && preamp !== 0) {
+              cx.fillStyle = token("accent");
+              cx.fillRect(0, depthOf(preamp) * height, width, 1);
+            }
+            if (look()?.fill_curve) {
+              cx.beginPath();
+              cx.moveTo(0, height / 2);
+              depths.forEach((depth, i) => cx.lineTo((i / (POINTS - 1)) * end() * width, depth.mul(height)));
+              cx.lineTo(end() * width, height / 2);
+              cx.closePath();
+              cx.globalAlpha = 0.08;
+              cx.fillStyle = token("foreground");
+              cx.fill();
+              cx.globalAlpha = 1;
+            }
             cx.strokeStyle = token(status()?.bypass ? "muted-foreground" : "foreground");
             cx.lineWidth = 3;
             cx.lineJoin = "round";
@@ -123,7 +158,7 @@ export function Curve(props: { selected: number; onSelect: (index: number) => vo
               cx.stroke();
             }
             cx.fillStyle = token("muted-foreground");
-            cx.font = "12px Inter";
+            cx.font = `12px ${token("font-sans")}`;
             cx.textBaseline = "top";
             cx.fillText(`+${RANGE}`, 0, 0);
           }}
@@ -133,7 +168,7 @@ export function Curve(props: { selected: number; onSelect: (index: number) => vo
         class="h-4"
         draw={(cx, { width }) => {
           cx.fillStyle = token("muted-foreground");
-          cx.font = "12px Inter";
+          cx.font = `12px ${token("font-sans")}`;
           cx.textBaseline = "top";
           TICKS.forEach((freq, i) => {
             cx.textAlign = i === 0 ? "left" : i === TICKS.length - 1 ? "right" : "center";

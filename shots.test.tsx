@@ -1,14 +1,15 @@
 import { open, test } from "nsh/test";
 
+const wide = { width: 1360, height: 820 } as const;
+const DEMOS = { light: "./test/Demo.tsx", dark: "./test/Dark.tsx" };
+
 for (const colorScheme of ["light", "dark"] as const) {
   test(`equalizer ${colorScheme}`, async () => {
-    const app = await open("./test/Demo.tsx", { width: 1360, height: 820, colorScheme });
+    const app = await open(DEMOS[colorScheme], wide);
     await app.waitFor("Late Night");
     await app.screenshot(`shots/equalizer-${colorScheme}.png`);
   });
 }
-
-const wide = { width: 1360, height: 820, colorScheme: "light" } as const;
 
 test("a preset under the pointer", async () => {
   const app = await open("./test/Demo.tsx", wide);
@@ -38,3 +39,16 @@ test("deleting a preset", async () => {
   await app.waitFor("CANCEL");
   await app.screenshot("shots/delete.png");
 });
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`settings ${colorScheme}`, async () => {
+    const app = await open(DEMOS[colorScheme], wide);
+    await app.press("SETTINGS");
+    await app.waitFor("label:Zenburn");
+    await app.screenshot(`shots/settings-${colorScheme}.png`);
+    await app.hover("label:Rose Pine");
+    await app.screenshot(`shots/settings-${colorScheme}-chosen.png`);
+    await app.hover("label:Remove link for Headphones");
+    await app.screenshot(`shots/settings-${colorScheme}-end.png`);
+  });
+}

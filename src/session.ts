@@ -35,6 +35,35 @@ export interface Listed {
   catalog_id: string | null;
 }
 
+/** How the window looks, under the names `settings.json` uses. */
+export interface Look {
+  theme: "system" | "dark" | "light" | "omarchy";
+  theme_pack: string;
+  accent: string;
+  font: string;
+  text_size: string;
+  user_scale: number;
+  corner: string;
+  show_grid: boolean;
+  show_preamp: boolean;
+  fill_curve: boolean;
+  show_spectrum: boolean;
+  viz: string;
+  sidebar_animation: boolean;
+}
+
+/** The look the settings resolve to; colors are `#aarrggbb`. */
+export interface Appearance {
+  dark: boolean;
+  theme: Look["theme"];
+  theme_pack: string;
+  theme_pack_name: string;
+  font: string;
+  text_scale: number;
+  user_scale: number;
+  colors: Record<"page" | "panel" | "panel_hi" | "border" | "text" | "faint" | "accent" | "ink" | "ok" | "err", string>;
+}
+
 /** The parts of the status `refect-cli status` gives that the window shows. */
 export interface Status {
   engine: "starting" | "running" | "error" | "disabled";
@@ -47,6 +76,16 @@ export interface Status {
   library: Listed[];
   outputs: Output[];
   apps: App[];
+  auto_preamp: boolean;
+  /** The preset each output opens, by the output's name. */
+  autoload: Record<string, string>;
+  /** Whether the output in use opens the preset that is open now. */
+  linked: boolean;
+  /** The name of the output in use; empty before one is found. */
+  output: string;
+  output_label: string;
+  look: Look;
+  appearance: Appearance;
 }
 
 const POLL = 50;
@@ -207,6 +246,41 @@ export function setOutput(name: string) {
     taken: (s, change) => s.outputs.some((output) => output.name === change.name && output.selected),
   };
   send("output", plan, { name });
+}
+
+export function setLook(change: Partial<Look>) {
+  const plan: Plan<Partial<Look>> = {
+    show: (s, look) => ({ ...s, look: { ...s.look, ...look } }),
+    next: (set) => [{ cmd: "settings", set }, null],
+  };
+  send("look", plan, change);
+}
+
+export function setAutoPreamp(on: boolean) {
+  const plan: Plan<{ on: boolean }> = {
+    show: (s, change) => ({ ...s, auto_preamp: change.on }),
+    next: (change) => [{ cmd: "auto-preamp", ...change }, null],
+  };
+  send("auto-preamp", plan, { on });
+}
+
+export const linkKey = (output: string) => `autoload-${output}`;
+
+/** Has `output` open the preset that is open now, or none. */
+export function setAutoload(output: string, on: boolean) {
+  const plan: Plan<{ on: boolean; opened?: number }> = {
+    show: (s, change) => {
+      if (change.on && s.preset.opened !== change.opened) return s;
+      const autoload = change.on ? { ...s.autoload, [output]: s.preset.name } : without(s.autoload, output);
+      return { ...s, autoload, linked: s.output === output ? change.on : s.linked };
+    },
+    next: (change) => [{ cmd: "autoload", output, ...(change.on ? { open: true, opened: change.opened } : { off: true }) }, null],
+  };
+  send(linkKey(output), plan, { on, opened: opened() });
+}
+
+export function clearAutoload() {
+  for (const output of Object.keys(untracked(status)?.autoload ?? {})) setAutoload(output, false);
 }
 
 export interface AppChange {

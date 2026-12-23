@@ -28,6 +28,7 @@ impl Key {
 }
 
 /// What an output's link opens.
+#[derive(PartialEq)]
 enum Linked {
     Entry(usize),
     Flat,
@@ -36,6 +37,7 @@ enum Linked {
 /// What was open before a new preset was started.
 struct Origin {
     current: Option<usize>,
+    is_flat: bool,
     preset: Preset,
     selected: usize,
     last_kind: [BandKind; BANDS],
@@ -43,7 +45,7 @@ struct Origin {
 
 impl Origin {
     fn new(current: Option<usize>, preset: Preset) -> Origin {
-        Origin { current, selected: loudest_band(&preset), last_kind: active_kinds(&preset), preset }
+        Origin { current, is_flat: current.is_none(), selected: loudest_band(&preset), last_kind: active_kinds(&preset), preset }
     }
 }
 
@@ -54,6 +56,8 @@ pub struct State {
     entries: Vec<Entry>,
     library_errors: Vec<String>,
     current: Option<usize>,
+    /// The built-in flat response is open, not a new preset or one whose file is gone.
+    is_flat: bool,
     preset: Preset,
     /// How often another preset was opened.
     opened: u64,
@@ -85,6 +89,7 @@ impl State {
             entries: library.entries,
             library_errors: library.errors,
             current: None,
+            is_flat: true,
             selected: loudest_band(&preset),
             last_kind: active_kinds(&preset),
             preset,
@@ -171,9 +176,15 @@ impl State {
         self.set_preset(current, preset);
     }
 
+    fn open_flat(&mut self) {
+        self.open_preset(None, flat("Flat"));
+        self.is_flat = true;
+    }
+
     /// Replaces the open preset's values.
     fn set_preset(&mut self, current: Option<usize>, preset: Preset) {
         self.current = current;
+        self.is_flat = false;
         self.preset = preset;
         self.selected = loudest_band(&self.preset);
         self.last_kind = active_kinds(&self.preset);
@@ -271,7 +282,7 @@ impl State {
     fn close(&mut self, i: usize) {
         self.drafts.remove(&self.key(i));
         if self.current == Some(i) {
-            self.open_preset(None, flat("Flat"));
+            self.open_flat();
         }
         if let Some(o) = self.origin.as_mut().filter(|o| o.current == Some(i)) {
             *o = Origin::new(None, flat("Flat"));
@@ -397,6 +408,7 @@ impl State {
             self.stash_draft();
             self.origin = Some(Origin {
                 current: self.current,
+                is_flat: self.is_flat,
                 preset: self.preset.clone(),
                 selected: self.selected,
                 last_kind: self.last_kind,
@@ -454,6 +466,7 @@ impl State {
         let Some(origin) = self.origin.take() else { return };
         self.opened += 1;
         self.current = origin.current;
+        self.is_flat = origin.is_flat;
         self.preset = origin.preset;
         self.selected = origin.selected;
         self.last_kind = origin.last_kind;
@@ -541,32 +554,64 @@ impl State {
     /// Records the output in use and opens the preset linked to it.
     pub fn set_output(&mut self, output: &str) -> Result<(), String> {
         self.note_output(output);
-        match self.linked()? {
+        match self.linked(output)? {
             Some(Linked::Entry(i)) => self.select(i),
             Some(Linked::Flat) => {
                 self.stash_draft();
                 self.origin = None;
-                self.open_preset(None, flat("Flat"));
+                self.open_flat();
             }
             None => {}
         }
         Ok(())
     }
 
-    fn linked(&self) -> Result<Option<Linked>, String> {
-        let Some(name) = self.settings.autoload.get(&self.output) else { return Ok(None) };
-        if let Some(i) = self.entries.iter().position(|e| self.is_installed(e) && e.preset.name.eq_ignore_ascii_case(name)) {
-            Ok(Some(Linked::Entry(i)))
-        } else if name.eq_ignore_ascii_case("Flat") {
-            Ok(Some(Linked::Flat))
-        } else {
-            Err(format!("Could not find preset {name} for {}.", self.output))
-        }
+    fn linked(&self, output: &str) -> Result<Option<Linked>, String> {
+        let Some(name) = self.settings.autoload.get(output) else { return Ok(None) };
+        self.named(name).map(Some).ok_or_else(|| format!("Could not find preset {name} for {output}."))
     }
 
-    /// Why the preset linked to the output in use cannot open, if it cannot.
-    pub fn link_error(&self) -> Option<String> {
-        self.linked().err()
+    /// What a link by this name opens.
+    fn named(&self, name: &str) -> Option<Linked> {
+        let entry = self.entries.iter().position(|e| self.is_installed(e) && e.preset.name.eq_ignore_ascii_case(name));
+        entry.map(Linked::Entry).or_else(|| name.eq_ignore_ascii_case("Flat").then_some(Linked::Flat))
+    }
+
+    /// What would open the open preset again; one that was never saved, or whose file is gone, has nothing.
+    fn open_target(&self) -> Option<Linked> {
+        let untouched = || self.is_flat && !self.differs(&flat("Flat"), &self.preset);
+        self.current.map(Linked::Entry).or_else(|| untouched().then_some(Linked::Flat))
+    }
+
+    /// Whether this output opens the preset that is open now.
+    pub fn is_linked(&self, output: &str) -> bool {
+        self.linked(output).is_ok_and(|linked| linked.is_some() && linked == self.open_target())
+    }
+
+    /// Links an output to the open preset.
+    pub fn link_open(&mut self, output: &str) -> Result<(), String> {
+        // The files may have changed since they were read.
+        self.rescan()?;
+        let target = self.open_target().ok_or_else(|| {
+            if self.is_flat || self.is_creating() {
+                "Save this preset before linking it to an output.".to_string()
+            } else {
+                format!("Preset {} is no longer available.", self.preset.name)
+            }
+        })?;
+        let name = match target {
+            Linked::Entry(i) => self.entries[i].preset.name.clone(),
+            Linked::Flat => "Flat".into(),
+        };
+        if self.named(&name) != Some(target) {
+            return Err(format!("Could not link {name}: another preset with this name comes first. Save a copy with a new name."));
+        }
+        self.set_autoload(output, Some(&name))
+    }
+
+    /// Why the preset linked to this output cannot open, if it cannot.
+    pub fn link_error(&self, output: &str) -> Option<String> {
+        self.linked(output).err()
     }
 }
 

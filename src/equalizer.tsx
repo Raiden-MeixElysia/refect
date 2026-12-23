@@ -8,6 +8,7 @@ import { Library } from "./library";
 import { advanced, endNaming, Naming, PresetActions, Sidebar } from "./presets";
 import { appKey, editBand, failed, refused, setApp, setBypass, setOutput, setPreamp, settled, status } from "./session";
 import type { App, Band, Output, Status } from "./session";
+import { Settings } from "./settings";
 
 const GAIN = 24;
 const LOG_LOW = Math.log10(20);
@@ -184,12 +185,13 @@ function Problems(props: { text: string }) {
 /** The equalizer: its response, its bands, where it plays and what it equalizes. */
 export function EqualizerScreen() {
   const selected = signal(1);
-  const browsing = signal(false);
+  const page = signal<"equalizer" | "library" | "settings">("equalizer");
+  const home = () => page.set("equalizer");
   const creating = computed(() => status()?.creating === true);
   /** A new preset is only named and given a start until the user asks for its bands. */
   const plain = computed(() => creating() && !advanced());
   effect(() => {
-    if (!creating()) endNaming();
+    if (!creating()) queueMicrotask(endNaming);
   });
   const ready = computed(() => status() !== null);
   const now = () => status()!;
@@ -198,10 +200,12 @@ export function EqualizerScreen() {
     <View class="flex-1">
       {ready() ? (
         <View class="flex-1 flex-row">
-          <Sidebar status={now()} onBrowse={() => browsing.set(true)} onOpen={() => browsing.set(false)} />
+          <Sidebar status={now()} onBrowse={() => page.set("library")} onSettings={() => page.set("settings")} onOpen={home} />
           <View class="flex-1 p-12 gap-12">
-            {browsing() ? (
-              <Library status={now()} onBack={() => browsing.set(false)} />
+            {page() === "library" ? (
+              <Library status={now()} onBack={home} />
+            ) : page() === "settings" ? (
+              <Settings status={now()} onBack={home} />
             ) : (
               <View class="flex-1 gap-12">
                 <Header status={now()} />

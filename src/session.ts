@@ -1,5 +1,7 @@
-import { batch, computed, signal, untracked } from "nsh";
+import { batch, cleanup, computed, signal, untracked } from "nsh";
+import type { Signal } from "nsh";
 import { Catalog, Session } from "refect-native";
+import { copy } from "./copy";
 
 export interface Band {
   index: number;
@@ -33,6 +35,8 @@ export interface Listed {
   file: string | null;
   /** The catalog's id, if it came from the community. */
   catalog_id: string | null;
+  /** Changes with the saved contents. */
+  revision: string;
   preamp: number;
 }
 
@@ -116,8 +120,8 @@ interface Plan<C> {
   show?: (status: Status, change: C) => Status;
   /** The next command, and what is left to send after it. */
   next: (change: C) => [command: object, left: C | null];
-  /** Whether the system took the change. */
-  taken?: (status: Status, change: C) => boolean;
+  /** Says so if the system did not take what the command changed. */
+  untaken?: (status: Status, change: Partial<C>) => string | false;
 }
 
 /** The status as the session last gave it. */
@@ -132,10 +136,20 @@ export const status = computed<Status | null>(() => {
 export const rate = signal(48_000);
 /** Why commands failed, by what they change. */
 export const refused = signal<Record<string, string>>({});
-const failures = signal<Record<string, number>>({});
+/** The counts of failures that components on screen keep, by what they are about. */
+export const counting = new Map<string, Set<Signal<number>>>();
 
-/** Counts the changes under `key` that did not take: a control with a value of its own then starts again. */
-export const failed = (key: string) => failures()[key] ?? 0;
+/** Counts the changes under `key` that did not take while the component is there: its control, with a value of its own, then starts again. */
+export function failuresOf(key: string) {
+  const count = signal(0);
+  const counts = counting.get(key) ?? new Set();
+  counting.set(key, counts.add(count));
+  cleanup(() => {
+    counts.delete(count);
+    if (counts.size === 0 && counting.get(key) === counts) counting.delete(key);
+  });
+  return count;
+}
 /** Whether nothing under `key` is on its way. */
 export const settled = (key: string) => !(key in wanted());
 
@@ -151,14 +165,19 @@ function without<T>(all: Record<string, T>, key: string) {
   return others;
 }
 
+/** Takes over the session's status; a failure is shown and tried again. */
 function refresh() {
-  const now = Session.rate();
-  if (now > 0) rate.set(now);
-  const latest = Session.version();
-  // A session that has not published yet, or has stopped, is at 0.
-  if (latest === 0 || latest === version) return;
-  version = latest;
-  actual.set(JSON.parse(Session.status()).data);
+  try {
+    const now = Session.rate();
+    if (now > 0) rate.set(now);
+    const latest = Session.version();
+    // A session that has not published yet, or has stopped, is at 0.
+    if (latest === 0 || latest === version) return;
+    actual.set(JSON.parse(Session.status()).data);
+    version = latest;
+  } catch (error) {
+    refuse("status", message(error));
+  }
 }
 
 /** Starts the session and follows it, saying why if it cannot; false while another Refect runs. */
@@ -193,7 +212,6 @@ function send<C extends object>(key: string, plan: Plan<C>, change: C) {
 }
 
 async function deliver<C extends object>(key: string, plan: Plan<C>) {
-  let taken = true;
   let error: string | null = null;
   try {
     for (let next = waiting.get(key) as C | undefined; next; next = waiting.get(key) as C | undefined) {
@@ -202,7 +220,9 @@ async function deliver<C extends object>(key: string, plan: Plan<C>) {
       else waiting.delete(key);
       const answer = JSON.parse(await Session.ask(JSON.stringify(command)));
       if (!answer.ok) throw new Error(answer.error);
-      taken = plan.taken?.(answer.data, untracked(wanted)[key].change as C) ?? true;
+      const done = Object.fromEntries(Object.entries(next).filter(([field]) => !left || !(field in left))) as Partial<C>;
+      const untaken = plan.untaken?.(answer.data, done);
+      if (untaken) throw new Error(untaken);
     }
   } catch (thrown) {
     error = message(thrown);
@@ -211,8 +231,10 @@ async function deliver<C extends object>(key: string, plan: Plan<C>) {
     waiting.delete(key);
     sending.delete(key);
     if (error === null) accept(key);
-    else refuse(key, error);
-    if (error !== null || !taken) failures.set({ ...untracked(failures), [key]: untracked(() => failed(key)) + 1 });
+    else {
+      refuse(key, error);
+      for (const count of [...(counting.get(key) ?? [])]) count.set(untracked(count) + 1);
+    }
     wanted.set(without(untracked(wanted), key));
     refresh();
   });
@@ -248,7 +270,7 @@ export async function preview(preset: Listed | null) {
   const mine = ++pointed;
   if (!preset) return previewed.set(null);
   try {
-    const answer = JSON.parse(await Session.ask(JSON.stringify({ cmd: "preview", name: preset.name, file: preset.file })));
+    const answer = JSON.parse(await Session.ask(JSON.stringify({ cmd: "preview", name: preset.name, file: preset.file, catalog_id: preset.catalog_id })));
     if (!answer.ok) throw new Error(answer.error);
     if (mine === pointed) previewed.set(answer.data.bands);
   } catch (error) {
@@ -258,14 +280,22 @@ export async function preview(preset: Listed | null) {
   }
 }
 
-export function setPreamp(preamp: number) {
-  const target = opened();
-  const plan: Plan<{ preamp: number }> = {
-    show: (s, change) => (s.preset.opened === target ? { ...s, preset: { ...s.preset, ...change } } : s),
-    next: (change) => [{ cmd: "preamp", db: change.preamp, opened: target }, null],
-  };
-  send(`preamp-${target}`, plan, { preamp });
-}
+/** The preamp of the preset `opened` set by hand, which turns the guard off, or the guard alone. */
+type PreampChange = { guarded: boolean; preamp?: number; opened?: number };
+
+const preampPlan: Plan<PreampChange> = {
+  show: (s, { guarded, preamp, opened }) => ({
+    ...s,
+    auto_preamp: guarded,
+    preset: preamp !== undefined && s.preset.opened === opened ? { ...s.preset, preamp } : s.preset,
+  }),
+  next: ({ guarded, preamp, opened }) => [preamp === undefined ? { cmd: "auto-preamp", on: guarded } : { cmd: "preamp", db: preamp, opened }, null],
+};
+
+export const setPreamp = (preamp: number) => send("preamp", preampPlan, { guarded: false, preamp, opened: opened() });
+
+/** The guard takes the place of a preamp still waiting to be set. */
+export const setAutoPreamp = (on: boolean) => send("preamp", preampPlan, on ? { guarded: true, preamp: undefined } : { guarded: false });
 
 export function setBypass(bypass: boolean) {
   const plan: Plan<{ bypass: boolean }> = {
@@ -276,11 +306,12 @@ export function setBypass(bypass: boolean) {
 }
 
 export function setOutput(name: string) {
-  const plan: Plan<{ name: string }> = {
-    next: (change) => [{ cmd: "output", ...change }, null],
-    taken: (s, change) => s.outputs.some((output) => output.name === change.name && output.selected),
+  const label = untracked(status)?.outputs.find((output) => output.name === name)?.label ?? name;
+  const plan: Plan<{ name: string; label: string }> = {
+    next: (change) => [{ cmd: "output", name: change.name }, null],
+    untaken: (s, change) => !s.outputs.some((output) => output.name === change.name && output.selected) && copy.outputUnchanged(change.label!),
   };
-  send("output", plan, { name });
+  send("output", plan, { name, label });
 }
 
 export function setLook(change: Partial<Look>) {
@@ -305,14 +336,6 @@ export function setAutoOutput(on: boolean) {
     next: (change) => [{ cmd: "auto-output", ...change }, null],
   };
   send("auto-output", plan, { on });
-}
-
-export function setAutoPreamp(on: boolean) {
-  const plan: Plan<{ on: boolean }> = {
-    show: (s, change) => ({ ...s, auto_preamp: change.on }),
-    next: (change) => [{ cmd: "auto-preamp", ...change }, null],
-  };
-  send("auto-preamp", plan, { on });
 }
 
 export const linkKey = (output: string) => `autoload-${output}`;
@@ -343,6 +366,7 @@ export const appKey = (id: number) => `app-${id}`;
 
 /** Changes an app's volume and mute; an app is never heard at its old volume on the way. */
 export function setApp(id: number, change: AppChange) {
+  const name = untracked(status)?.apps.find((app) => app.id === id)?.name ?? "";
   const plan: Plan<AppChange> = {
     next: ({ volume, mute }) => {
       const muting: object = { cmd: "app-mute", id, mute };
@@ -351,10 +375,10 @@ export function setApp(id: number, change: AppChange) {
       if (mute === undefined) return [louder, null];
       return mute ? [muting, { volume }] : [louder, { mute }];
     },
-    taken: (s, { volume, mute }) => {
+    untaken: (s, { volume, mute }) => {
       const app = s.apps.find((a) => a.id === id);
-      const percent = (level: number) => Math.round(level * 100);
-      return !app || ((volume === undefined || percent(app.volume) === percent(volume)) && (mute === undefined || app.mute === mute));
+      const taken = app && (volume === undefined || Math.abs(app.volume - volume) < 0.001) && (mute === undefined || app.mute === mute);
+      return !taken && copy.appUnchanged(name);
     },
   };
   send(appKey(id), plan, change);
@@ -389,5 +413,11 @@ export function command(key: string, asked: object) {
 
 export { accept as clear, refuse as reject };
 
-/** Downloads a community preset into My presets. */
-export const download = (id: string) => attempt(`install-${id}`, () => Catalog.install(id));
+let fetched: Promise<unknown> = Promise.resolve();
+
+/** Downloads a community preset into My presets, after those asked for before it: the first of a name keeps it. */
+export function download(id: string) {
+  const turn = fetched.then(() => attempt(`install-${id}`, () => Catalog.install(id)));
+  fetched = turn;
+  return turn;
+}

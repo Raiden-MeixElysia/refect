@@ -476,6 +476,21 @@ fn a_copy_that_takes_the_file_of_its_deleted_preset_loses_nothing() {
 }
 
 #[test]
+fn a_new_preset_saved_over_the_one_before_it_replaces_its_edits_without_a_report() {
+    let mut s = State::open(folder("state-overwrite-edited"));
+    s.save_as("Acme").unwrap();
+    let preset = s.preset().clone();
+    s.delete(s.current().unwrap()).unwrap();
+    s.add_community("a", &preset).unwrap();
+    open(&mut s, "Acme");
+    s.edit_band(0, |b| b.gain = 3.0);
+    s.start_new();
+    s.save_as("Acme").unwrap();
+    assert_eq!(s.entries()[s.current().unwrap()].catalog_id, None);
+    assert_eq!((s.preset().bands[0].gain, s.errors().count()), (0.0, 0));
+}
+
+#[test]
 fn cancelling_a_new_preset_still_reports_later_that_the_one_before_it_was_lost() {
     let dir = folder("state-gone-cancel");
     let mut s = State::open(dir.clone());

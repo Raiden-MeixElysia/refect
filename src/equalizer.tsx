@@ -1,4 +1,4 @@
-import { computed, effect, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
+import { computed, effect, List, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
 import { BypassToggle } from "ely/audio";
 import { DropdownMenu, Fader, Icon, IconButton, Knob, VolumeControl } from "ely/ui";
 import { copy, KINDS } from "./copy";
@@ -7,7 +7,7 @@ import { hertz, shortHertz, signed } from "./format";
 import { Library } from "./library";
 import { CheckItem, Dropdown } from "./menu";
 import { advanced, DeleteDialog, endNaming, Naming, PresetActions, Sidebar } from "./presets";
-import { appKey, editBand, failed, refused, setApp, setAutoOutput, setBypass, setLook, setOutput, setPreamp, settled, status } from "./session";
+import { appKey, editBand, failuresOf, refused, setApp, setAutoOutput, setBypass, setLook, setOutput, setPreamp, settled, status } from "./session";
 import type { App, Band, Output, Status } from "./session";
 import { Settings } from "./settings";
 import { drawer, page, show } from "./window";
@@ -121,33 +121,43 @@ function Volume(props: { app: App; onStale: () => void }) {
 
 function AppVolume(props: { app: App }) {
   const stale = signal(0);
+  const failures = failuresOf(appKey(untracked(() => props.app.id)));
   const renew = () => stale.set(untracked(stale) + 1);
   return (
     <View class="gap-2">
       <Text class="text-sm text-foreground truncate">{props.app.name}</Text>
-      {[[stale(), failed(appKey(untracked(() => props.app.id)))]].map(() => <Volume app={props.app} onStale={renew} />)}
+      {[[stale(), failures()]].map(() => <Volume app={props.app} onStale={renew} />)}
     </View>
   );
 }
 
 function Apps(props: { status: Status; beside: boolean }) {
-  const ids = computed(() => props.status.apps.map((app) => app.id).join());
+  const ids = computed(() => JSON.stringify(props.status.apps.map((app) => app.id)));
+  const beside = untracked(() => props.beside);
   const shown = (id: number) => untracked(() => props.status.apps.find((app) => app.id === id)!);
   return (
     <View class={props.beside ? "w-56 gap-6" : "gap-6"}>
       <Text class="text-lg font-semibold text-foreground">{copy.apps}</Text>
-      {ids() === "" ? (
-        <Text class="text-sm text-muted-foreground">{copy.appsEmpty}</Text>
-      ) : (
-        <Scroll class={props.beside ? "flex-1" : ""}>
-          <View class="gap-6">
-            {ids().split(",").map(Number).map((id) => {
-              const app = computed<App>((last) => props.status.apps.find((a) => a.id === id) ?? last ?? shown(id));
-              return <AppVolume app={app()} />;
-            })}
-          </View>
-        </Scroll>
-      )}
+      <List
+        class={beside ? "flex-1" : ""}
+        viewport={beside ? "own" : "parent"}
+        contentClass="gap-6"
+        each={JSON.parse(ids()) as number[]}
+        keyExtractor={String}
+        empty={<Text class="text-sm text-muted-foreground">{copy.appsEmpty}</Text>}
+      >
+        {(row) => {
+          const id = computed(() => row());
+          return (
+            <View>
+              {[id()].map((id) => {
+                const app = computed<App>((last) => props.status.apps.find((a) => a.id === id) ?? last ?? shown(id));
+                return <AppVolume app={app()} />;
+              })}
+            </View>
+          );
+        }}
+      </List>
     </View>
   );
 }

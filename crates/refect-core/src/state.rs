@@ -600,6 +600,8 @@ impl State {
         let another = self.current.map(|i| self.key(i)).as_ref() != Some(&key);
         // Saving under a preset's name replaces it, and with it its edits.
         let replaced = |key: &Key| matches!(key, Key::Saved { path: file, name, .. } if *file == path && name.eq_ignore_ascii_case(&saved.preset.name));
+        let left = self.origin.as_ref().map_or(self.current, |o| o.current);
+        let overwritten = left.is_some_and(|i| replaced(&self.key(i)));
         let (replaced, kept): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut self.drafts).into_iter().partition(|(key, _)| replaced(key));
         self.drafts = kept;
         // `errors` keeps why the folder could not be read.
@@ -612,6 +614,9 @@ impl State {
             return Err("Saved preset was not found after rescanning.".into());
         };
         if another {
+            if overwritten {
+                (self.origin, self.gone) = (None, None);
+            }
             let saved = self.entries[i].preset.clone();
             self.leave(Some(&saved));
         }

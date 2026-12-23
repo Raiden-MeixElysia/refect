@@ -9,7 +9,6 @@ import { clear, command, message, opened, preview, reject, setPresetList } from 
 import type { Listed, PresetList, Status } from "./session";
 import { deleting } from "./window";
 
-const FILE = "file";
 const LARGEST = 4 * 1024 * 1024;
 const REVEALED = "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100";
 
@@ -22,10 +21,10 @@ export function endNaming() {
   advanced.set(false);
 }
 
-const start = (from: "flat" | "copy") => command("new", { cmd: "new", from });
-const act = (cmd: "select" | "revert" | "delete", { name, file }: Listed) => command(`${cmd}-${file ?? name}`, { cmd, name, file });
+const start = (from: "flat" | "copy") => command(`new-${opened()}`, { cmd: "new", from });
+const act = (cmd: "select" | "revert" | "delete", { name, file, catalog_id }: Listed) => command(`${cmd}-${file ?? name}`, { cmd, name, file, catalog_id });
 /** Acts on the open preset, or not at all once another is open. */
-const actOnOpen = (cmd: "save" | "revert", name?: string) => command(cmd, { cmd, name, opened: opened() });
+const actOnOpen = (cmd: "save" | "revert", name?: string) => command(`${cmd}-${opened()}`, { cmd, name, opened: opened() });
 
 type Row = { key: string; title: string } | { key: string; preset: Listed };
 
@@ -207,32 +206,33 @@ export function Sidebar(props: { status: Status; drawn: boolean; onBrowse: () =>
 }
 
 const filters = (extensions: string[]) => [{ name: copy.fileType, extensions }];
-const unopened = (error: unknown) => reject(FILE, copy.pickerFailed(message(error)));
+const unopened = (key: string, error: unknown) => reject(key, copy.pickerFailed(message(error)));
 
 async function exportFile(name: string) {
-  clear(FILE);
   const target = opened();
+  const key = `export-${target}`;
+  clear(key);
   try {
     const path = await pickSavePath({ fileName: `${name}.json`, filters: filters(["json"]) });
-    if (path !== null) await command(FILE, { cmd: "export", path, opened: target });
+    if (path !== null) await command(key, { cmd: "export", path, opened: target });
   } catch (error) {
-    unopened(error);
+    unopened(key, error);
   }
 }
 
-async function pickText() {
-  clear(FILE);
+async function pickText(key: string) {
+  clear(key);
   const [picked] = await Picker.pickFiles({ maxSize: LARGEST, filters: filters(["json", "txt"]) });
   if (!picked) return null;
   if (!picked.file) {
-    reject(FILE, copy.fileTooLarge(picked.name));
+    reject(key, copy.fileTooLarge(picked.name));
     return null;
   }
   const bytes = await picked.file.arrayBuffer();
   try {
     return { file: picked.name, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
   } catch {
-    reject(FILE, copy.notText(picked.name));
+    reject(key, copy.notText(picked.name));
     return null;
   }
 }
@@ -240,7 +240,7 @@ async function pickText() {
 /** What can be done with the open preset: its edits first, the rest under the pointer. */
 export function PresetActions(props: { status: Status; narrow: boolean }) {
   const saved = () => props.status.library.some((preset) => preset.active && preset.group_key === "saved");
-  const saveCopy = () => command("new", { cmd: "new", from: "copy", opened: opened() });
+  const saveCopy = () => command(`copy-${opened()}`, { cmd: "new", from: "copy", opened: opened() });
   const exportOpen = () => exportFile(untracked(() => props.status.preset.name));
   return (
     <View>
@@ -278,8 +278,9 @@ export function PresetActions(props: { status: Status; narrow: boolean }) {
 export function Naming(props: { status: Status }) {
   const save = () => actOnOpen("save", untracked(naming));
   const importFile = async () => {
-    const picked = await pickText().catch(unopened);
-    if (picked && (await command(FILE, { cmd: "import", ...picked }))) naming.set(untracked(() => props.status.preset.name));
+    const key = `import-${opened()}`;
+    const picked = await pickText(key).catch((error) => unopened(key, error));
+    if (picked && (await command(key, { cmd: "import", ...picked }))) naming.set(untracked(() => props.status.preset.name));
   };
   return (
     <View class="flex-1 gap-2">
@@ -291,7 +292,7 @@ export function Naming(props: { status: Status }) {
       </View>
       <View class="min-h-8 flex-row flex-wrap items-center gap-3">
         <Button label={copy.save} variant="accent" size="small" onPress={save} />
-        <Button label={copy.cancel} variant="link" size="small" onPress={() => command("new", { cmd: "cancel-new", opened: opened() })} />
+        <Button label={copy.cancel} variant="link" size="small" onPress={() => command(`new-${opened()}`, { cmd: "cancel-new", opened: opened() })} />
         <Button label={copy.startFlat} variant="link" size="small" onPress={() => start("flat")} />
         <Button label={copy.startCopy} variant="link" size="small" onPress={() => start("copy")} />
         <Button label={copy.importFile} variant="link" size="small" onPress={importFile} />

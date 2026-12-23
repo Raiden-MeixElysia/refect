@@ -1,4 +1,4 @@
-import { appInfo, computed, effect, platform, Scroll, signal, Text, View } from "nsh";
+import { appInfo, computed, effect, platform, Scroll, signal, Text, untracked, View } from "nsh";
 import type { ViewRef } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
 import { Button, IconButton, SegmentedControl, Switch } from "ely/ui";
@@ -6,7 +6,7 @@ import { Session } from "refect-native";
 import { copy } from "./copy";
 import { css } from "./look";
 import { Search } from "./search";
-import { clear, clearAutoload, command, failed, linkKey, message, reject, setAutoload, setAutoPreamp, setLook } from "./session";
+import { clear, clearAutoload, command, failuresOf, linkKey, message, reject, setAutoload, setAutoPreamp, setLook } from "./session";
 import type { Look, Status } from "./session";
 import { narrow } from "./slide";
 import { check, download, openRelease, restart, step, update, updateError } from "./updates";
@@ -156,6 +156,12 @@ function GraphSettings(props: { look: Look }) {
   );
 }
 
+/** Whether `output` opens the preset that is open now. */
+function LinkToggle(props: { output: string; status: Status }) {
+  const failures = failuresOf(linkKey(untracked(() => props.output)));
+  return <View>{[failures()].map(() => <Toggle label={copy.autoload(props.status.output_label)} on={props.status.linked} onChange={(on) => setAutoload(props.output, on)} />)}</View>;
+}
+
 function PresetSettings(props: { status: Status }) {
   const output = computed(() => props.status.output);
   const labelOf = (name: string) => props.status.outputs.find((known) => known.name === name)?.label ?? name;
@@ -164,7 +170,7 @@ function PresetSettings(props: { status: Status }) {
   const links = computed(() => Object.entries<string>(JSON.parse(saved())));
   return (
     <Section title={copy.presetSettings}>
-      {output() !== "" && [failed(linkKey(output()))].map(() => <Toggle label={copy.autoload(props.status.output_label)} on={props.status.linked} onChange={(on) => setAutoload(output(), on)} />)}
+      {output() !== "" && [output()].map((name) => <LinkToggle output={name} status={props.status} />)}
       <View class="gap-3">
         <Text class="text-sm text-muted-foreground">{links().length ? copy.autoloadList : copy.autoloadEmpty}</Text>
         {links().map(([name, preset]) => (
@@ -224,6 +230,7 @@ function Updates() {
 /** Everything that is set once and left alone. */
 export function Settings(props: { status: Status; onBack: () => void }) {
   let about!: ViewRef;
+  const [lookFailures, preampFailures] = [failuresOf("look"), failuresOf("preamp")];
   effect(() => {
     if (!aboutAsked()) return;
     queueMicrotask(() => {
@@ -239,10 +246,10 @@ export function Settings(props: { status: Status; onBack: () => void }) {
       </View>
       <Scroll class="flex-1">
         <View class="gap-24 pt-2 pb-12 pr-6">
-          {[failed("look")].map(() => <AppearanceSettings look={props.status.look} status={props.status} />)}
+          {[lookFailures()].map(() => <AppearanceSettings look={props.status.look} status={props.status} />)}
           <Section title={copy.equalizer}>
-            {[failed("look")].map(() => <GraphSettings look={props.status.look} />)}
-            {[failed("auto-preamp")].map(() => <Toggle label={copy.autoPreamp} on={props.status.auto_preamp} onChange={setAutoPreamp} />)}
+            {[lookFailures()].map(() => <GraphSettings look={props.status.look} />)}
+            {[preampFailures()].map(() => <Toggle label={copy.autoPreamp} on={props.status.auto_preamp} onChange={setAutoPreamp} />)}
           </Section>
           <PresetSettings status={props.status} />
           <View ref={(view) => (about = view)}>

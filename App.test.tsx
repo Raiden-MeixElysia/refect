@@ -93,7 +93,76 @@ test("a volume the system did not take springs back", async () => {
   });
   await app.waitFor("080");
   await app.drag("label:Volume for Music", { x: -30, y: 0 });
+  await app.waitFor("The system did not apply the volume or mute change for Music.");
   await app.waitFor("080");
+});
+
+test("an app whose volume was not taken, even by a little, or that is gone stays muted", async () => {
+  for (const short of [0.009, null]) {
+    const sent: { cmd: string }[] = [];
+    const ask = async (line: string) => {
+      const command = JSON.parse(line);
+      sent.push(command);
+      return JSON.stringify({ ok: true, data: { apps: short === null ? [] : [{ id: 1, name: "Music", volume: command.volume + short, mute: true }], outputs: [] } });
+    };
+    const app = await open("./test/Muted.tsx", { width: 1120, height: 740, modules: { "refect-native": { "Session.ask": ask } } });
+    await app.drag("label:Volume for Music", { x: 30, y: 0 });
+    await app.waitFor("The system did not apply the volume or mute change for Music.");
+    expect(sent.length > 0 && sent.every((command) => command.cmd === "app-volume")).toBe(true);
+  }
+});
+
+test("an output the system did not switch to is named, also after another was chosen first", async () => {
+  const ask = async (line: string) => {
+    const { name } = JSON.parse(line);
+    await new Promise((done) => setTimeout(done, 1500));
+    return JSON.stringify({ ok: true, data: { apps: [], outputs: [{ name: "a", label: "Studio Monitors", selected: false }, { name: "b", label: "Headphones", selected: name === "b" }] } });
+  };
+  const app = await open("./test/Demo.tsx", { ...wide, modules: { "refect-native": { "Session.ask": ask } } });
+  await app.press("label:Output");
+  await app.press("Headphones");
+  await app.press("label:Output");
+  await app.press("Studio Monitors");
+  await app.waitFor("The system did not switch audio output to Studio Monitors.");
+  expect(app.shows("The system did not switch audio output to Headphones.")).toBe(false);
+});
+
+test("a volume dragged while other apps come, go and fail follows the pointer to the end", async () => {
+  for (const size of [{ width: 1120, height: 740 }, { width: 560, height: 1600 }]) {
+    const last: number[] = [];
+    for (const entry of ["./test/Demo.tsx", "./test/Leaving.tsx"]) {
+      const sent: Command[] = [];
+      const ask = async (line: string) => {
+        const command = JSON.parse(line);
+        sent.push(command);
+        return JSON.stringify(command.id === 2 ? { ok: false, error: "refused" } : { ok: true, data: { apps: [{ id: 1, name: "Music", volume: command.volume, mute: false }], outputs: [] } });
+      };
+      const app = await open(entry, { ...size, modules: { "refect-native": { "Session.ask": ask } } });
+      await app.drag("label:Volume for Music", { x: -60, y: 0 });
+      await app.wait(300);
+      expect(app.shows("Radio")).toBe(entry === "./test/Leaving.tsx");
+      last.push(sent.filter((command) => command.id === 1).at(-1)!.volume as number);
+    }
+    expect(last[1]).toBe(last[0]);
+  }
+});
+
+test("apps that stopped are no longer counted", async () => {
+  const app = await open("./test/Churn.tsx", { width: 1120, height: 740 });
+  await app.waitFor("App 40", { timeout: 4000 });
+  expect(["counted 0", "counted 1", "counted 2"].some((text) => app.shows(text))).toBe(true);
+});
+
+test("a status that cannot be read does not stop the next preset command", async () => {
+  const sent: Command[] = [];
+  const modules = presets(sent);
+  const app = await open("./test/Demo.tsx", { ...wide, modules: { "refect-native": { ...modules["refect-native"], "Session.version": 7, "Session.status": "broken", "Session.rate": 48000 } } });
+  await app.press("SAVE CHANGES");
+  await app.waitUntil(() => sent.length === 1);
+  await app.wait(300);
+  await app.press("REVERT");
+  await app.waitUntil(() => sent.length === 2);
+  expect(sent.map((command) => command.cmd)).toEqual(["save", "revert"]);
 });
 
 test("dragging a point only upwards leaves its frequency alone", async () => {
@@ -223,7 +292,7 @@ test("the sidebar finds a group by its name and reverts a preset that is not ope
   expect(app.shows("Desk Speakers")).toBe(false);
   await app.press("label:Revert Sony WH-1000XM4");
   await new Promise((done) => setTimeout(done, 200));
-  expect(sent).toEqual([{ cmd: "revert", name: "Sony WH-1000XM4", file: null }]);
+  expect(sent).toEqual([{ cmd: "revert", name: "Sony WH-1000XM4", file: null, catalog_id: null }]);
 });
 
 test("a new preset starts simple and keeps its name through the library", async () => {
@@ -252,6 +321,17 @@ test("a file that is not text is refused", async () => {
   expect(sent.length).toBe(0);
 });
 
+test("a failed import stays on screen while another new preset is imported", async () => {
+  const app = await open("./test/NextNew.tsx", { ...wide, modules: presets([]) });
+  app.onPick(() => [{ name: "warm.json", data: new Uint8Array([0x7b, 0xff, 0x7d]) }]);
+  await app.press("IMPORT FILE");
+  await app.waitFor("Could not import warm.json: file is not valid UTF-8 text.");
+  app.onPick(() => [{ name: "cold.json", data: new TextEncoder().encode("{}") }]);
+  await app.press("IMPORT FILE");
+  await app.wait(300);
+  expect(app.shows("Could not import warm.json: file is not valid UTF-8 text.")).toBe(true);
+});
+
 test("a community preset is removed only once confirmed", async () => {
   const sent: Command[] = [];
   const app = await open("./test/Community.tsx", { ...wide, modules: presets(sent) });
@@ -263,7 +343,7 @@ test("a community preset is removed only once confirmed", async () => {
   expect(sent.length).toBe(0);
   await app.press("DELETE");
   await new Promise((done) => setTimeout(done, 200));
-  expect(sent).toEqual([{ cmd: "delete", name: "Bravo Two · oratory1990", file: "bravo.json" }]);
+  expect(sent).toEqual([{ cmd: "delete", name: "Bravo Two · oratory1990", file: "bravo.json", catalog_id: "p1" }]);
 });
 
 test("one failed install stays on screen when another succeeds", async () => {
@@ -280,6 +360,42 @@ test("one failed install stays on screen when another succeeds", async () => {
   await app.press("label:Install Bravo Two · oratory1990");
   await new Promise((done) => setTimeout(done, 400));
   expect(app.shows("no profile")).toBe(true);
+});
+
+test("community presets are downloaded one at a time, in the order asked for", async () => {
+  const steps: string[] = [];
+  const modules = presets([]);
+  modules["refect-native"]["Catalog.install"] = async (id: string) => {
+    steps.push(`start ${id}`);
+    await new Promise((done) => setTimeout(done, id === "p0" ? 200 : 20));
+    steps.push(`end ${id}`);
+    return "";
+  };
+  const app = await open("./test/Demo.tsx", { ...wide, modules });
+  await app.press("LIBRARY");
+  await app.press("label:Install Acme One · AutoEQ");
+  await app.press("label:Install Bravo Two · oratory1990");
+  await app.waitUntil(() => steps.length === 4);
+  expect(steps).toEqual(["start p0", "end p0", "start p1", "end p1"]);
+});
+
+test("a preset's failed save stays on screen while another preset is saved", async () => {
+  const ask = async (line: string) => JSON.stringify(JSON.parse(line).opened === 3 ? { ok: false, error: "disk full" } : { ok: true, data: { apps: [], outputs: [] } });
+  const app = await open("./test/Next.tsx", { ...wide, modules: { "refect-native": { "Session.ask": ask } } });
+  await app.press("SAVE CHANGES");
+  await app.waitFor("disk full");
+  await app.waitFor("Night Shift");
+  await app.press("SAVE CHANGES");
+  await app.wait(300);
+  expect(app.shows("disk full")).toBe(true);
+});
+
+test("the guard turned on wins over a preamp still on its way", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Guard.tsx", { width: 1120, height: 740, modules: presets(sent) });
+  await app.waitFor("done");
+  await app.wait(300);
+  expect(sent).toEqual([{ cmd: "preamp", db: -1, opened: 3 }, { cmd: "auto-preamp", on: true }]);
 });
 
 test("the title's keys name the preset they were pressed for", async () => {
@@ -510,7 +626,7 @@ test("a preset under the pointer is asked for its bands, the open one is not", a
   await app.hover("text:Late Night >> nth=0");
   await app.hover("Sennheiser HD 600");
   await app.waitFor("refused");
-  expect(sent).toEqual([{ cmd: "preview", name: "Sennheiser HD 600", file: null }]);
+  expect(sent).toEqual([{ cmd: "preview", name: "Sennheiser HD 600", file: null, catalog_id: null }]);
 });
 
 test("a preview that arrives after the pointer left is dropped", async () => {
@@ -534,6 +650,18 @@ test("a preview stays while another preset changes", async () => {
   await app.waitFor("previewing", { timeout: 2000 });
   await app.wait(600);
   expect(app.shows("previewing")).toBe(true);
+});
+
+test("a preview is read again once its preset's contents change", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Replaced.tsx", { ...wide, modules: { "refect-native": { "Session.ask": async (line: string) => {
+    sent.push(JSON.parse(line));
+    return JSON.stringify({ ok: true, data: { bands: [] } });
+  } } } });
+  await app.hover("Desk Speakers");
+  await app.waitUntil(() => sent.length === 2);
+  await app.wait(200);
+  expect(sent.map(({ cmd, file }) => [cmd, file])).toEqual([["preview", "desk-speakers.json"], ["preview", "desk-speakers.json"]]);
 });
 
 test("a point is taken where it is drawn while it still moves", async () => {

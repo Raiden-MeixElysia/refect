@@ -54,6 +54,8 @@ export const copy = {
   installedCount: (count: number) => `${count} installed`,
   advanced: "Advanced",
   revertNamed: (name: string) => `Revert ${name}`,
+  appUnchanged: (name: string) => `The system did not apply the volume or mute change for ${name}.`,
+  outputUnchanged: (name: string) => `The system did not switch audio output to ${name}.`,
   pickerFailed: (cause: string) => `Could not open file: ${cause}.`,
   notText: (name: string) => `Could not import ${name}: file is not valid UTF-8 text.`,
   settings: "Settings",

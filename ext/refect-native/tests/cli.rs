@@ -75,12 +75,24 @@ fn the_client_drives_a_running_session() {
     std::fs::remove_dir_all(&home).unwrap();
 }
 
-/// Opens with a client in place of Refect: without arguments it prints its help and exits well, as a second Refect does.
+/// How long this program stays when `open` starts it in place of Refect, in milliseconds.
 #[cfg(not(target_os = "macos"))]
-fn open(home: &Path) -> Value {
-    let client = std::env::var_os("REFECT_CLI").unwrap();
-    let output = Command::new(&client).env("REFECT_BIN", &client).env("XDG_CONFIG_HOME", home).args(["--json", "open"]).output().unwrap();
-    serde_json::from_slice(&output.stdout).unwrap()
+const STAND_IN: &str = "REFECT_TEST_STAND_IN";
+
+/// Exits well without ever answering, as a second Refect does.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_stand_in_for_refect() {
+    if let Ok(stay) = std::env::var(STAND_IN) {
+        std::thread::sleep(Duration::from_millis(stay.parse().unwrap()));
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn open(home: &Path, stay: &str) -> Value {
+    let mut command = Command::new(std::env::var_os("REFECT_CLI").unwrap());
+    command.env("REFECT_BIN", std::env::current_exe().unwrap()).env(STAND_IN, stay).env("XDG_CONFIG_HOME", home);
+    serde_json::from_slice(&command.args(["--json", "open"]).output().unwrap().stdout).unwrap()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -100,17 +112,21 @@ fn opening_tells_which_refect_answers(home: &Path) {
     };
     let asked = serde_json::json!({"ok": true, "data": {"running": true, "launched": false}});
     let slow = serve(true);
-    assert_eq!(open(home), asked, "a slow Refect is no new one");
+    assert_eq!(open(home, "0"), asked, "a slow Refect is no new one");
     drop(slow);
+    let quit = open(home, "0");
+    assert_eq!(quit["error"], "Refect exited while opening and is no longer running.");
+    let stuck = open(home, "12000");
+    assert_eq!(stuck["error"], "Could not confirm that Refect is ready within 8 seconds.");
     std::thread::scope(|scope| {
-        let opened = scope.spawn(|| open(home));
+        let opened = scope.spawn(|| open(home, "3000"));
         std::thread::sleep(Duration::from_secs(1));
         let _first = serve(false);
         assert_eq!(opened.join().unwrap(), asked, "another Refect was first");
     });
     let _held = Instance::take(&refect_core::paths::run_dir().unwrap()).unwrap().unwrap();
     let began = Instant::now();
-    assert!(open(home)["error"].as_str().unwrap().starts_with("Could not confirm whether Refect is running"));
+    assert!(open(home, "0")["error"].as_str().unwrap().starts_with("Could not confirm whether Refect is running"));
     assert!((7..10).contains(&began.elapsed().as_secs()), "{:?}", began.elapsed());
     let mute = |_: &str| -> String {
         std::thread::sleep(Duration::from_secs(5));
@@ -118,7 +134,7 @@ fn opening_tells_which_refect_answers(home: &Path) {
     };
     let _mute = Server::start(Listener::bind().unwrap(), mute, |e| panic!("listening ended: {e}")).unwrap();
     let began = Instant::now();
-    assert!(open(home)["error"].as_str().unwrap().starts_with("Could not confirm whether Refect is running"));
+    assert!(open(home, "0")["error"].as_str().unwrap().starts_with("Could not confirm whether Refect is running"));
     assert!((7..10).contains(&began.elapsed().as_secs()), "{:?}", began.elapsed());
 }
 

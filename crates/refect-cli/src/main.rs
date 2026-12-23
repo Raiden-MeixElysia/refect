@@ -441,7 +441,8 @@ fn start_refect() -> Result<Child, String> {
         Some(app) => command.arg(app),
         None => command.args(["-b", "io.github.wixisse.refect"]),
     };
-    command.stderr(std::process::Stdio::piped()).spawn().map_err(|e| format!("open: {e}"))
+    let null = std::process::Stdio::null;
+    command.stdin(null()).stdout(null()).stderr(std::process::Stdio::piped()).spawn().map_err(|e| format!("open: {e}"))
 }
 
 /// Why the started process failed; `open` says it itself.
@@ -501,19 +502,22 @@ fn passing(e: std::io::Error) -> Result<(), String> {
 
 /// Waits before asking again; false once `deadline` has passed.
 fn again(deadline: Instant) -> bool {
-    let left = deadline.saturating_duration_since(Instant::now());
-    std::thread::sleep(OPEN_CHECK.min(left));
-    !left.is_zero()
+    std::thread::sleep(OPEN_CHECK.min(deadline.saturating_duration_since(Instant::now())));
+    Instant::now() < deadline
+}
+
+/// Whether a Refect holds the lock, also one that does not answer.
+fn locked() -> Result<bool, String> {
+    Instance::held(&refect_core::paths::run_dir()?).map_err(|e| e.to_string())
 }
 
 /// The Refect that runs before another is started, once it is certain whether one does.
 fn already_running(deadline: Instant) -> Result<Option<u64>, String> {
-    let dir = refect_core::paths::run_dir()?;
     loop {
         match running_process(deadline) {
             Ok(Some(process)) => return Ok(Some(process)),
             // One that starts, quits or lost its channel holds the lock and does not answer.
-            Ok(None) if !Instance::held(&dir).map_err(|e| e.to_string())? => return Ok(None),
+            Ok(None) if !locked()? => return Ok(None),
             Ok(None) => {}
             Err(e) => passing(e)?,
         }
@@ -527,28 +531,38 @@ fn launch_refect() -> Result<(Value, String), String> {
     let deadline = Instant::now() + OPEN_TIMEOUT;
     let before = already_running(deadline)?;
     let mut child = start_refect()?;
+    let gone = || Err("Refect exited while opening and is no longer running.".into());
     loop {
+        let now = running_process(deadline);
+        // Read after the answer, which may have taken long enough for the child to exit.
         let exited = child.try_wait().map_err(|e| format!("wait for Refect: {e}"))?;
         if let Some(status) = exited.filter(|status| !status.success()) {
             return Err(failure(&mut child, status));
         }
-        match running_process(deadline) {
+        match now {
             Ok(Some(process)) => {
+                let own = process == u64::from(child.id());
                 // On macOS the child is `open`, which does not name the process it started.
-                let new = if cfg!(target_os = "macos") { exited.is_some() && Some(process) != before } else { process == u64::from(child.id()) };
+                let new = if cfg!(target_os = "macos") { exited.is_some() && Some(process) != before } else { own && exited.is_none() };
                 if new {
                     return Ok((json!({"running": true, "launched": true}), "Launched Refect.".into()));
+                }
+                // It was Refect itself, and has quit since it answered.
+                if own {
+                    return gone();
                 }
                 // The child exits well once the Refect that runs has its request.
                 if exited.is_some() {
                     return Ok((json!({"running": true, "launched": false}), "Asked running Refect to open its window.".into()));
                 }
             }
+            // `open` ends before the app it starts takes the lock.
+            Ok(None) if !cfg!(target_os = "macos") && exited.is_some() && !locked()? => return gone(),
             Ok(None) => {}
             Err(e) => passing(e)?,
         }
         if !again(deadline) {
-            return Err("Sent the open request, but received no confirmation within 8 seconds.".into());
+            return Err("Could not confirm that Refect is ready within 8 seconds.".into());
         }
     }
 }

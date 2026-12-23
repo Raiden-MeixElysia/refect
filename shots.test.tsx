@@ -52,3 +52,18 @@ for (const colorScheme of ["light", "dark"] as const) {
     await app.screenshot(`shots/settings-${colorScheme}-end.png`);
   });
 }
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`menus ${colorScheme}`, async () => {
+    const app = await open(DEMOS[colorScheme], wide);
+    await app.press("label:Preset list options");
+    await app.hover("label:Show >> text:Show");
+    await app.waitFor("In use");
+    await app.wait(400);
+    await app.screenshot(`shots/submenu-${colorScheme}.png`);
+    await app.press("In use");
+    await app.press("label:Output");
+    await app.wait(400);
+    await app.screenshot(`shots/output-${colorScheme}.png`);
+  });
+}

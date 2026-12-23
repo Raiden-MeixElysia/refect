@@ -157,6 +157,22 @@ fn the_list_shows_installed_presets_in_the_chosen_order() {
 }
 
 #[test]
+fn only_the_preset_a_link_opens_counts_as_in_use() {
+    let dir = folder("state-in-use");
+    let mut s = State::open(dir.clone());
+    s.set_installed(K371, true).unwrap();
+    s.start_new();
+    s.save_as("Twin").unwrap();
+    let file = dir.join("presets").join(s.entries()[index(&s, "Twin")].file().unwrap());
+    std::fs::copy(&file, file.with_file_name("twin-copy.json")).unwrap();
+    s.rescan().unwrap();
+    assert_eq!(s.entries().iter().filter(|e| e.preset.name == "Twin").count(), 2);
+    s.set_autoload("speaker", Some("Twin")).unwrap();
+    open(&mut s, K371);
+    assert_eq!((s.filter_count(PresetFilter::All), s.filter_count(PresetFilter::InUse)), (3, 2));
+}
+
+#[test]
 fn settings_written_by_the_previous_app_load_and_survive_a_restart() {
     let dir = folder("state-settings");
     std::fs::create_dir_all(&dir).unwrap();

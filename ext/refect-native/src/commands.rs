@@ -3,7 +3,7 @@
 use crate::session::Session;
 use refect_audio::{AppStream, Snapshot};
 use refect_core::presets::{BANDS, Entry, Group};
-use refect_core::settings::{SCALE_RANGE, Settings};
+use refect_core::settings::{PresetFilter, SCALE_RANGE, Settings};
 use refect_core::themes;
 use refect_dsp::{BandKind, Preset};
 use serde::Deserialize;
@@ -21,6 +21,26 @@ pub fn look(settings: &Settings) -> Value {
     LOOK.iter().map(|&key| (key.to_string(), all[key].clone())).collect()
 }
 
+/// The settings with these fields replaced.
+fn revised<'a>(s: &Session, fields: impl Iterator<Item = (&'a str, &'a Value)>) -> Result<Settings, String> {
+    let mut next = json!(s.state.settings());
+    for (key, value) in fields {
+        next[key] = value.clone();
+    }
+    serde_json::from_value(next).map_err(|e| format!("invalid setting: {e}"))
+}
+
+/// Changes which presets the list shows, their order and their rows.
+fn change_list(s: &mut Session, command: &Value) -> Result<(), String> {
+    let fields = [("filter", "preset_filter"), ("sort", "preset_sort"), ("compact", "preset_compact")];
+    let given: Vec<_> = fields.iter().filter_map(|&(field, key)| Some((key, command.get(field)?))).collect();
+    if given.is_empty() {
+        return Err("give at least one of filter, sort or compact".into());
+    }
+    let next = revised(s, given.into_iter())?;
+    s.state.change_settings(|settings| *settings = next)
+}
+
 /// Changes the given look settings together, or none of them.
 fn change_look(s: &mut Session, set: &Value) -> Result<(), String> {
     let set = set.as_object().ok_or("settings to change are required")?;
@@ -30,11 +50,7 @@ fn change_look(s: &mut Session, set: &Value) -> Result<(), String> {
     if let Some(id) = set.get("theme_pack").and_then(Value::as_str).filter(|id| !id.is_empty() && themes::find(id).is_none()) {
         return Err(format!("Could not find theme {id}."));
     }
-    let mut next = json!(s.state.settings());
-    for (key, value) in set {
-        next[key] = value.clone();
-    }
-    let next: Settings = serde_json::from_value(next).map_err(|e| format!("invalid setting: {e}"))?;
+    let next = revised(s, set.iter().map(|(key, value)| (key.as_str(), value)))?;
     if !(SCALE_RANGE.0..=SCALE_RANGE.1).contains(&next.user_scale) {
         return Err(format!("user_scale must be between {} and {}", SCALE_RANGE.0, SCALE_RANGE.1));
     }
@@ -126,10 +142,14 @@ pub fn status(s: &Session) -> Value {
             "group_key": e.group.key(),
             "file": e.file(),
             "catalog_id": e.catalog_id,
+            "preamp": e.preset.preamp,
             "active": current == Some(i),
             "modified": state.is_modified(i),
         })
     });
+    let shown: Vec<usize> = [Group::Saved, Group::AutoEq].iter().flat_map(|&group| state.listed(group, "")).collect();
+    let filters = [PresetFilter::All, PresetFilter::InUse, PresetFilter::Mine, PresetFilter::AutoEq];
+    let counts: Vec<usize> = filters.iter().map(|&filter| state.filter_count(filter)).collect();
     json!({
         "engine": engine,
         "error": s.problem(),
@@ -145,6 +165,8 @@ pub fn status(s: &Session) -> Value {
             "filter": settings.preset_filter,
             "sort": settings.preset_sort,
             "compact": settings.preset_compact,
+            "shown": shown,
+            "counts": counts,
         },
         "output": selected,
         "output_label": label,
@@ -315,6 +337,7 @@ fn change(s: &mut Session, name: &str, command: &Value) -> Result<(), String> {
             Ok(())
         }
         "settings" => change_look(s, &command["set"]),
+        "preset-list" => change_list(s, command),
         "auto-preamp" => s.state.set_auto_preamp(on.unwrap_or(!s.state.settings().auto_preamp)),
         "autoload" if command["clear"] == true => s.state.clear_autoload(),
         "autoload" => {

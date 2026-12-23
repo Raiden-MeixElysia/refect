@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { headsFor } from "./src/menu";
 
 test("the window waits for the session", async () => {
   const app = await open("./Main.tsx", { width: 1120, height: 740 });
@@ -9,7 +10,7 @@ test("the window waits for the session", async () => {
 test("the equalizer shows the preset, the output and the apps", async () => {
   const app = await open("./test/Demo.tsx", { width: 1120, height: 740 });
   await app.waitFor("Late Night");
-  for (const text of ["STUDIO MONITORS", "Music", "Browser", "16k"]) expect(app.shows(text)).toBe(true);
+  for (const text of ["Studio Monitors", "Music", "Browser", "16k"]) expect(app.shows(text)).toBe(true);
 });
 
 test("dragging a point on the curve moves its band and says when nothing answers", async () => {
@@ -36,10 +37,10 @@ test("a refused mute and a refused output leave the controls at the real values"
   await app.press("label:Mute Music");
   await app.waitFor("refused");
   await app.waitFor("080");
-  await app.press("STUDIO MONITORS");
-  await app.press("HEADPHONES");
-  await app.waitFor("STUDIO MONITORS");
-  expect(app.shows("HEADPHONES")).toBe(false);
+  await app.press("label:Output");
+  await app.press("Headphones");
+  await app.waitFor("Studio Monitors");
+  expect(app.shows("Headphones")).toBe(false);
 });
 
 test("an app that is muted already is unmuted by its first press", async () => {
@@ -343,4 +344,142 @@ test("an output's link is removed from the list", async () => {
   await app.press("label:Remove link for Headphones");
   await new Promise((done) => setTimeout(done, 200));
   expect(sent).toEqual([{ cmd: "autoload", off: true, output: "b" }]);
+});
+
+test("the safe triangle runs from the pointer to the ends of the submenu's nearer edge", () => {
+  const right = { x: 200, y: 0, width: 100, height: 160 };
+  const from = { x: 20, y: 20 };
+  expect(headsFor(from, { x: 110, y: 60 }, right)).toBe(true);
+  expect(headsFor(from, { x: 40, y: 70 }, right)).toBe(false);
+  expect(headsFor(from, { x: 10, y: 20 }, right)).toBe(false);
+  expect(headsFor({ x: 380, y: 20 }, { x: 340, y: 40 }, right)).toBe(true);
+});
+
+test("a submenu stays open while the pointer crosses another item toward it", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Demo.tsx", { ...wide, clock: {}, modules: presets(sent) });
+  await app.press("label:Preset list options");
+  await app.hover("label:Show >> text:Show");
+  await app.waitFor("In use");
+  await app.wait(200);
+  await app.hover("id:sort-arrow");
+  await app.wait(200);
+  expect(app.shows("In use")).toBe(true);
+  expect(app.shows("Name")).toBe(false);
+  await app.hover("In use");
+  await app.wait(600);
+  expect(app.shows("In use")).toBe(true);
+  await app.press("In use");
+  await app.waitUntil(() => sent.length === 1);
+  expect(sent[0]).toEqual({ cmd: "preset-list", filter: "in-use" });
+});
+
+test("a pointer that stops on the way, or goes straight down, opens the item under it", async () => {
+  const app = await open("./test/Demo.tsx", { ...wide, clock: {}, modules: presets([]) });
+  await app.press("label:Preset list options");
+  await app.hover("label:Show >> text:Show");
+  await app.waitFor("In use");
+  await app.wait(200);
+  await app.hover("id:sort-arrow");
+  await app.waitFor("Name");
+  await app.waitUntil(() => !app.shows("In use"));
+  await app.wait(200);
+  await app.hover("label:Rows >> text:Rows");
+  await app.wait(250);
+  expect(app.shows("Detailed")).toBe(true);
+});
+
+test("the output menu turns following the system default off", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Demo.tsx", { ...wide, modules: presets(sent) });
+  await app.press("label:Output");
+  await app.press("Follow system default");
+  await app.waitUntil(() => sent.length === 1);
+  expect(sent[0]).toEqual({ cmd: "auto-output", on: false });
+});
+
+test("a submenu closes a while after the pointer left the menus, and a pending switch goes with it", async () => {
+  const app = await open("./test/Demo.tsx", { ...wide, clock: {}, modules: presets([]) });
+  await app.press("label:Preset list options");
+  await app.hover("label:Show >> text:Show");
+  await app.waitFor("In use");
+  await app.wait(200);
+  await app.hover("id:sort-arrow");
+  await app.wait(180);
+  await app.hover("32 Hz");
+  await app.wait(150);
+  expect(app.shows("In use")).toBe(true);
+  await app.waitUntil(() => !app.shows("In use"));
+  await app.wait(300);
+  expect(app.shows("Name")).toBe(false);
+});
+
+test("a submenu opened again at once keeps its safe triangle", async () => {
+  const app = await open("./test/Demo.tsx", { ...wide, clock: {}, modules: presets([]) });
+  await app.press("label:Preset list options");
+  await app.hover("label:Show >> text:Show");
+  await app.waitFor("In use");
+  await app.wait(200);
+  await app.hover("label:Rows >> text:Rows");
+  await app.waitFor("Detailed");
+  await app.hover("label:Show >> text:Show");
+  await app.wait(130);
+  await app.hover("id:sort-arrow");
+  await app.wait(200);
+  expect(app.shows("Name")).toBe(false);
+});
+
+test("following the system default can be turned off without an output", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/NoOutputs.tsx", { ...wide, modules: presets(sent) });
+  await app.waitFor("No output devices found");
+  await app.press("label:Output");
+  await app.press("Follow system default");
+  await app.waitUntil(() => sent.length === 1);
+  expect(sent[0].cmd).toBe("auto-output");
+});
+
+test("a submenu the keyboard opens outlasts the pointer that left another", async () => {
+  const app = await open("./test/Demo.tsx", { ...wide, clock: {}, modules: presets([]) });
+  await app.press("label:Preset list options");
+  await app.hover("label:Show >> text:Show");
+  await app.waitFor("In use");
+  await app.wait(200);
+  await app.hover("32 Hz");
+  await app.keyboard.press("up");
+  await app.keyboard.press("right");
+  await app.wait(600);
+  expect(app.shows("Detailed")).toBe(true);
+});
+
+test("the keyboard back on the open submenu calls off the pointer's switch", async () => {
+  const app = await open("./test/Demo.tsx", { ...wide, clock: {}, modules: presets([]) });
+  await app.press("label:Preset list options");
+  await app.hover("label:Show >> text:Show");
+  await app.waitFor("In use");
+  await app.wait(200);
+  await app.hover("id:sort-arrow");
+  await app.wait(150);
+  await app.keyboard.press("up");
+  await app.keyboard.press("right");
+  await app.wait(600);
+  expect(app.shows("In use")).toBe(true);
+  expect(app.shows("Name")).toBe(false);
+});
+
+test("the keyboard keeps its place in the menus while the status changes", async () => {
+  const sent: Command[] = [];
+  const app = await open("./test/Busy.tsx", { ...wide, modules: presets(sent) });
+  await app.press("label:Preset list options");
+  for (const key of ["down", "right", "down"]) await app.keyboard.press(key);
+  await app.wait(300);
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => sent.length === 1);
+  expect(sent[0]).toEqual({ cmd: "preset-list", filter: "in-use" });
+  await app.press("label:Output");
+  for (const key of ["down", "down"]) await app.keyboard.press(key);
+  await app.wait(300);
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => sent.length === 2);
+  expect(sent[1]).toEqual({ cmd: "output", name: "b" });
 });

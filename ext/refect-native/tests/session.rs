@@ -65,8 +65,8 @@ fn status_keeps_every_field_the_panel_and_scripts_read() {
     assert_eq!(keys(&status["preset"]["bands"][0]), ["freq", "gain", "index", "kind", "kind_key", "on", "q"]);
     assert_eq!(keys(&status["outputs"][0]), ["detail", "index", "label", "name", "running", "selected"]);
     assert_eq!(keys(&status["apps"][0]), ["detail", "id", "mute", "name", "routed", "sink", "volume"]);
-    assert_eq!(keys(&status["library"][0]), ["active", "catalog_id", "file", "group", "group_key", "index", "modified", "name"]);
-    assert_eq!(status["preset_list"], json!({"filter": "all", "sort": "library", "compact": true}));
+    assert_eq!(keys(&status["library"][0]), ["active", "catalog_id", "file", "group", "group_key", "index", "modified", "name", "preamp"]);
+    assert_eq!(status["preset_list"], json!({"filter": "all", "sort": "library", "compact": true, "shown": [0], "counts": [1, 1, 0, 1]}));
     assert_eq!(status["engine"], "disabled");
     assert_eq!(status["library"][0]["group_key"], "autoeq");
 }
@@ -187,6 +187,28 @@ fn switches_toggle_without_a_value_and_obey_one() {
         assert_eq!(ask(&mut s, json!({"cmd": cmd, "on": before}))[key], before);
         assert_eq!(ask(&mut s, json!({"cmd": cmd, "on": before}))[key], before);
     }
+}
+
+#[test]
+fn the_preset_list_is_filtered_and_sorted_by_command() {
+    let (_folder, mut s) = session("list");
+    for (name, db) in [("Bravo", -1), ("Alpha", -9)] {
+        ask(&mut s, json!({"cmd": "new", "from": "flat"}));
+        ask(&mut s, json!({"cmd": "preamp", "db": db}));
+        ask(&mut s, json!({"cmd": "save", "name": name}));
+    }
+    let shown = |status: &Value| -> Vec<String> {
+        let named = |i: &Value| status["library"].as_array().unwrap().iter().find(|p| p["index"] == *i).unwrap()["name"].as_str().unwrap().to_owned();
+        status["preset_list"]["shown"].as_array().unwrap().iter().map(named).collect()
+    };
+    let mine = ask(&mut s, json!({"cmd": "preset-list", "filter": "mine", "sort": "name"}));
+    assert_eq!(shown(&mine), ["Alpha", "Bravo"]);
+    assert_eq!(mine["preset_list"]["counts"][2], 2);
+    let used = ask(&mut s, json!({"cmd": "preset-list", "filter": "in-use", "compact": false}));
+    assert_eq!((shown(&used), &used["preset_list"]["compact"]), (vec!["Alpha".to_string()], &json!(false)));
+    refuse(&mut s, json!({"cmd": "preset-list", "sort": "size"}));
+    refuse(&mut s, json!({"cmd": "preset-list"}));
+    assert_eq!(ask(&mut s, json!({"cmd": "status"}))["preset_list"], used["preset_list"]);
 }
 
 #[test]

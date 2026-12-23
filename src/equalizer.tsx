@@ -1,12 +1,13 @@
 import { computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { BypassToggle } from "ely/audio";
-import { DropdownMenu, Fader, Knob, VolumeControl } from "ely/ui";
+import { DropdownMenu, Fader, Icon, Knob, VolumeControl } from "ely/ui";
 import { copy, KINDS } from "./copy";
 import { Curve } from "./curve";
 import { hertz, shortHertz, signed } from "./format";
 import { Library } from "./library";
+import { CheckItem, Dropdown } from "./menu";
 import { advanced, endNaming, Naming, PresetActions, Sidebar } from "./presets";
-import { appKey, editBand, failed, refused, setApp, setBypass, setOutput, setPreamp, settled, status } from "./session";
+import { appKey, editBand, failed, refused, setApp, setAutoOutput, setBypass, setOutput, setPreamp, settled, status } from "./session";
 import type { App, Band, Output, Status } from "./session";
 import { Settings } from "./settings";
 
@@ -24,22 +25,30 @@ function Dial(props: { label: string; value: number; min: number; max: number; s
   );
 }
 
-function OutputMenu(props: { outputs: Output[] }) {
-  const chosen = () => props.outputs.findIndex((output) => output.selected);
+function OutputMenu(props: { status: Status }) {
+  const names = computed(() => JSON.stringify(props.status.outputs.map((output) => output.name)));
+  const named = (name: string) => props.status.outputs.find((output) => output.name === name);
+  const chosen = () => props.status.outputs.find((output) => output.selected)?.label ?? (props.status.outputs.length ? copy.output : copy.outputsEmpty);
   return (
-    <DropdownMenu
-      label={copy.output}
-      trigger={copy.output}
-      variant={chosen() < 0 ? "field" : "quiet"}
-      items={props.outputs.map((output) => output.label)}
-      value={chosen() < 0 ? props.outputs.length : chosen()}
-      onChange={(e) => setOutput(props.outputs[e.index].name)}
-    />
+    <Dropdown
+      align="end"
+      trigger={
+        <View role="button" accessibilityLabel={copy.output} accessibilityValue={{ text: chosen() }} class="h-12 max-w-[240px] flex-row items-center gap-3 px-3 rounded-lg hover:bg-muted focus-visible:bg-muted">
+          <Text class="shrink text-sm font-semibold text-foreground truncate">{chosen()}</Text>
+          <Icon glyph="chevronDown" variant="muted" size="small" />
+        </View>
+      }
+    >
+      {(JSON.parse(names()) as string[]).map((name) => {
+        const output = computed<Output>((last) => named(name) ?? last ?? untracked(() => named(name)!));
+        return <CheckItem role="menuitemradio" label={output().label} checked={output().selected} onSelect={() => setOutput(name)} />;
+      })}
+      <CheckItem class="mt-3" label={copy.followOutput} checked={props.status.auto_output} onSelect={() => setAutoOutput(!untracked(() => props.status.auto_output))} />
+    </Dropdown>
   );
 }
 
 function Header(props: { status: Status }) {
-  const any = computed(() => props.status.outputs.length > 0);
   const creating = computed(() => props.status.creating);
   return (
     <View class="group h-24 flex-row items-start gap-9">
@@ -51,7 +60,7 @@ function Header(props: { status: Status }) {
           <PresetActions status={props.status} />
         </View>
       )}
-      {any() ? [failed("output")].map(() => <OutputMenu outputs={props.status.outputs} />) : <Text class="text-sm text-muted-foreground">{copy.outputsEmpty}</Text>}
+      <OutputMenu status={props.status} />
       <View class="w-56">
         <BypassToggle name="Refect" checked={!props.status.bypass} onChange={(e) => setBypass(!e.active)} />
       </View>

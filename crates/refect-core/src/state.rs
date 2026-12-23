@@ -306,8 +306,7 @@ impl State {
     }
 
     fn is_used(&self, i: usize) -> bool {
-        let name = &self.entries[i].preset.name;
-        self.current == Some(i) || self.settings.autoload.values().any(|linked| linked.eq_ignore_ascii_case(name))
+        self.current == Some(i) || self.settings.autoload.values().any(|linked| self.named(linked) == Some(Linked::Entry(i)))
     }
 
     fn passes(&self, i: usize, filter: PresetFilter) -> bool {

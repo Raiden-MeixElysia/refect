@@ -2,8 +2,10 @@ import { computed, List, Picker, signal, Text, untracked, View } from "nsh";
 import { pickSavePath } from "nsh/desktop";
 import { Button, Dialog, Icon, IconButton, SearchField, TextField } from "ely/ui";
 import { copy } from "./copy";
-import { clear, command, message, opened, reject } from "./session";
-import type { Listed, Status } from "./session";
+import { signed } from "./format";
+import { OptionsMenu } from "./menu";
+import { clear, command, message, opened, reject, setPresetList } from "./session";
+import type { Listed, PresetList, Status } from "./session";
 
 const FILE = "file";
 const LARGEST = 4 * 1024 * 1024;
@@ -25,31 +27,77 @@ const actOnOpen = (cmd: "save" | "revert", name?: string) => command(cmd, { cmd,
 
 type Row = { key: string; title: string } | { key: string; preset: Listed };
 
-function rowsOf(library: Listed[], query: string): Row[] {
+function rowsOf({ library: installed, preset_list }: Status, query: string): Row[] {
   const wanted = query.trim().toLowerCase();
+  const library = preset_list.shown.flatMap((index) => installed.find((preset) => preset.index === index) ?? []);
   return (["saved", "autoeq"] as const).flatMap((group) => {
     const found = library.filter((preset) => preset.group_key === group && [preset.name, copy[group]].some((text) => text.toLowerCase().includes(wanted)));
     return found.length ? [{ key: group, title: copy[group] }, ...found.map((preset) => ({ key: preset.file ?? preset.name, preset }))] : [];
   });
 }
 
-function PresetRow(props: { preset: Listed; onOpen: () => void; onDelete: () => void }) {
-  const saved = () => props.preset.group_key === "saved";
+const FILTERS: { key: PresetList["filter"]; label: string }[] = [
+  { key: "all", label: copy.showAll },
+  { key: "in-use", label: copy.showInUse },
+  { key: "mine", label: copy.showMine },
+  { key: "autoeq", label: copy.showAutoeq },
+];
+const SORTS: { key: PresetList["sort"]; label: string }[] = [
+  { key: "library", label: copy.sortLibrary },
+  { key: "name", label: copy.sortName },
+  { key: "preamp", label: copy.sortPreamp },
+];
+const ROWS = [
+  { key: "compact", label: copy.rowsCompact },
+  { key: "detailed", label: copy.rowsDetailed },
+];
+
+function ListOptions(props: { list: Status["preset_list"] }) {
+  const open = signal(false);
   return (
-    <View class="group h-12 flex-row items-center gap-3">
+    <View class={open() ? "" : REVEALED}>
+      <OptionsMenu
+        onOpenChange={(now) => open.set(now)}
+        options={[
+          { key: "show", label: copy.listShow, value: props.list.filter, choices: FILTERS, counts: props.list.counts, onChoose: (filter) => setPresetList({ filter: filter as PresetList["filter"] }) },
+          { key: "sort", label: copy.listSort, value: props.list.sort, choices: SORTS, onChoose: (sort) => setPresetList({ sort: sort as PresetList["sort"] }) },
+          { key: "rows", label: copy.listRows, value: props.list.compact ? "compact" : "detailed", choices: ROWS, onChoose: (rows) => setPresetList({ compact: rows === "compact" }) },
+        ]}
+        trigger={
+          <View role="button" accessibilityLabel={copy.listOptions} class="w-8 h-8 items-center justify-center rounded-lg hover:bg-muted focus-visible:bg-muted">
+            <Icon glyph="more" size="small" />
+          </View>
+        }
+      />
+    </View>
+  );
+}
+
+function PresetRow(props: { preset: Listed; compact: boolean; onOpen: () => void; onDelete: () => void }) {
+  const saved = () => props.preset.group_key === "saved";
+  const height = () => (props.compact ? "h-12" : "h-16");
+  const decibels = () => `${signed(props.preset.preamp)} dB`;
+  const preamp = () => copy.rowPreamp(decibels());
+  return (
+    <View class={`group ${height()} flex-row items-center gap-3`}>
       <View
-        class="flex-1 h-12 flex-row items-center gap-3 group-hover:pr-20 group-focus-within:pr-20"
+        class={`flex-1 ${height()} flex-row items-center gap-3 group-hover:pr-20 group-focus-within:pr-20`}
         role="button"
+        accessibilityDescription={preamp()}
         accessibilityLabel={props.preset.modified ? copy.edited(props.preset.name) : props.preset.name}
         onPress={() => {
           act("select", props.preset);
           props.onOpen();
         }}
       >
-        <Text class={props.preset.active ? "shrink text-base font-semibold text-foreground truncate" : "shrink text-base text-muted-foreground group-hover:text-foreground truncate"}>{props.preset.name}</Text>
+        <View class="shrink gap-1">
+          <Text class={props.preset.active ? "text-base font-semibold text-foreground truncate" : "text-base text-muted-foreground group-hover:text-foreground truncate"}>{props.preset.name}</Text>
+          {!props.compact && <Text class="text-xs text-muted-foreground tabular-nums">{preamp()}</Text>}
+        </View>
         {props.preset.modified && <Icon glyph="edit" variant="accent" size="small" />}
+        {props.compact && <Text class="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums group-hover:hidden group-focus-within:hidden">{decibels()}</Text>}
       </View>
-      <View class={`absolute right-0 h-12 flex-row items-center gap-2 ${REVEALED}`}>
+      <View class={`absolute right-0 ${height()} flex-row items-center gap-2 ${REVEALED}`}>
         {props.preset.modified && <IconButton glyph="undo" label={copy.revertNamed(props.preset.name)} variant="quiet" size="small" onPress={() => act("revert", props.preset)} />}
         <IconButton
           glyph={saved() ? "trash" : "minus"}
@@ -86,14 +134,17 @@ export function DeleteDialog(props: { preset: Listed | null; onClose: () => void
 export function Sidebar(props: { status: Status; onBrowse: () => void; onSettings: () => void; onOpen: () => void }) {
   const query = signal("");
   const leaving = signal<Listed | null>(null);
-  const rows = computed(() => rowsOf(props.status.library, query()));
+  const rows = computed(() => rowsOf(props.status, query()));
   const create = () => {
     props.onOpen();
     if (!untracked(() => props.status.creating)) start("flat");
   };
   return (
     <View class="w-72 p-9 gap-6 bg-card">
-      <Text class="text-lg font-semibold text-foreground">{copy.presets}</Text>
+      <View class="group h-8 flex-row items-center justify-between">
+        <Text class="text-lg font-semibold text-foreground">{copy.presets}</Text>
+        <ListOptions list={props.status.preset_list} />
+      </View>
       <SearchField label={copy.searchPresets} placeholder={copy.searchPresets} clear={copy.clearSearch} variant="quiet" onChange={(e) => query.set(e.value)} onClear={() => query.set("")} />
       <View class="flex-1">
         <List
@@ -110,7 +161,7 @@ export function Sidebar(props: { status: Status; onBrowse: () => void; onSetting
                   "title" in now ? (
                     <Text class="pt-6 pb-3 text-xs text-muted-foreground">{now.title}</Text>
                   ) : (
-                    <PresetRow preset={now.preset} onOpen={props.onOpen} onDelete={() => leaving.set(now.preset)} />
+                    <PresetRow preset={now.preset} compact={props.status.preset_list.compact} onOpen={props.onOpen} onDelete={() => leaving.set(now.preset)} />
                   ),
                 )}
               </View>

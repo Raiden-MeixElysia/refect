@@ -33,6 +33,14 @@ export interface Listed {
   file: string | null;
   /** The catalog's id, if it came from the community. */
   catalog_id: string | null;
+  preamp: number;
+}
+
+/** Which presets the sidebar lists, and how. */
+export interface PresetList {
+  filter: "all" | "in-use" | "mine" | "autoeq";
+  sort: "library" | "name" | "preamp";
+  compact: boolean;
 }
 
 /** How the window looks, under the names `settings.json` uses. */
@@ -74,6 +82,10 @@ export interface Status {
   /** `opened` changes when another preset is opened. */
   preset: { name: string; opened: number; current: number | null; modified: boolean; preamp: number; bands: Band[] };
   library: Listed[];
+  /** `shown` holds the listed presets' indices, in order; `counts` how many each filter shows, in the order of its menu. */
+  preset_list: PresetList & { shown: number[]; counts: number[] };
+  /** Whether Refect plays where the system does by default. */
+  auto_output: boolean;
   outputs: Output[];
   apps: App[];
   auto_preamp: boolean;
@@ -254,6 +266,22 @@ export function setLook(change: Partial<Look>) {
     next: (set) => [{ cmd: "settings", set }, null],
   };
   send("look", plan, change);
+}
+
+export function setPresetList(change: Partial<PresetList>) {
+  const plan: Plan<Partial<PresetList>> = {
+    show: (s, list) => ({ ...s, preset_list: { ...s.preset_list, ...list } }),
+    next: (list) => [{ cmd: "preset-list", ...list }, null],
+  };
+  send("preset-list", plan, change);
+}
+
+export function setAutoOutput(on: boolean) {
+  const plan: Plan<{ on: boolean }> = {
+    show: (s, change) => ({ ...s, auto_output: change.on }),
+    next: (change) => [{ cmd: "auto-output", ...change }, null],
+  };
+  send("auto-output", plan, { on });
 }
 
 export function setAutoPreamp(on: boolean) {

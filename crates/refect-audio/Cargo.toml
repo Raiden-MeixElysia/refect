@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+realfft = "3.5.1"
 refect-dsp = { path = "../refect-dsp" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
 pipewire = { workspace = true }
 serde_json = { workspace = true }

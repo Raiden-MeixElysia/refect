@@ -23,7 +23,7 @@
 | A13 | 组件库的 Mac 与 Omarchy 测试机需在远端写文件，与「只在项目目录下工作」冲突 | 不使用；macOS 与 Linux 由 fork 的 GitHub Actions 构建和测试，需实机授权的项目标 `[!]` |
 | A10 | 用户允许至多 5 个 agent，同时要求逐条过审 | 并行只发生在同一条任务内，各 agent 文件不重叠；条目之间串行 |
 | A15 | 文档写预设在 `$XDG_CONFIG_HOME/refect/presets`，旧代码固定用 `~/.config` | 以文档为准；Windows 用 `%APPDATA%\refect` 与 `%LOCALAPPDATA%\refect`；macOS 与 Linux 同路径 |
-| A16 | 旧 `app/` 依赖 PipeWire，本机不能编译 | T2 只改其调用点，未编译验证；T12 删除 |
+| A16 | 旧 `app/` 依赖 PipeWire，本机不能编译 | 由 Linux CI 编译检查；T12 删除 |
 | A17 | 设备选择、每应用音量依赖引擎类型；在线目录、更新、`appearance` 各有条目 | 不进 T2，分别归 T3a、T6、T11、T4 |
 
 ## 清单
@@ -50,11 +50,15 @@
   - `state.rs` `open_saved`：预设目录可写但不可列举时，`save_changes` 写盘成功，内存却退回旧值，并返回成功
   - `state.rs` `delete`：目录可删但不可列举时，文件已删，预设仍留在列表
   - `state.rs` `set_output`：`Desk` 与 `desk` 并存时，关联 `desk` 会打开排在前面的 `Desk`
-  - 旧 `app/` 的调用点未编译验证（A16）
 
 ### 2 音频引擎
 
-- [ ] T3a 引擎公共部分与 Linux PipeWire 后端：设备枚举与切换、每应用音量、电平、频谱；CI 用无头 PipeWire 验证
+- [x] T3a 引擎公共部分与 Linux PipeWire 后端：设备枚举与切换、每应用音量、电平、频谱；CI 用无头 PipeWire 验证
+  - 旧频谱漏报：2048 帧块长时 60 个测试音有 34 个不亮；改用 FFT 频带峰值
+  - CI run 51235059412 失败一次：应用流创建后只移动一次，引擎输入为 0；根因信息不足，推测首次移动丢失
+  - 设默认输出、移动应用、切换设备统一为：发命令、核对实际状态、有限次重试；仍未生效才报错；PipeWire 主测试连跑 20 次全过（run 51243312170）
+  - T4 约束：周期调用 `sync_snapshot` 以接管新出现的流；永远移不动的流每次多等约 500 ms，是否触发空转未验证
+  - T5 约束：显示 `route_error`；应用音量与静音只显示快照里的实际值
 - [ ] T3b Windows WASAPI 后端；本机实测
 - [ ] T3c macOS process tap 后端；CI 构建与单元测试
 
@@ -82,6 +86,7 @@
 ### 7 终验
 
 - [ ] T13 Windows 实机测试与截图检查；macOS、Linux CI 结果汇总
+- [ ] T14 终审通过后，从 fork 的 `elynsh-rewrite` 向 `wixisse/refect` 的 `main` 开 PR；标题与正文由 writer 写，不加署名
 
 ## 验收
 

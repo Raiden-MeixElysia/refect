@@ -1,8 +1,7 @@
-//! System audio discovery and per-app control through PipeWire's PulseAudio compatibility
-//! layer (pactl). Kept separate from the real-time engine so the UI can poll and drive it
-//! without locking the audio thread.
+//! Outputs, app streams and routing, through PipeWire's PulseAudio commands.
 
-use crate::SINK_NAME;
+use super::SINK_NAME;
+use crate::devices::{AppStream, OutputDevice, Snapshot};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
@@ -14,42 +13,9 @@ use std::time::Duration;
 
 pub const REFECT_PLAYBACK_NODE: &str = "refect-playback";
 
-/// A physical or Bluetooth output the equalized stream can play into.
-#[derive(Clone, Debug, PartialEq)]
-pub struct OutputDevice {
-    pub name: String,
-    pub label: String,
-    pub detail: String,
-    pub running: bool,
-}
-
-/// One application audio stream (a PulseAudio sink-input) that can be muted or turned down.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AppStream {
-    pub id: u32,
-    pub name: String,
-    pub detail: String,
-    /// Average channel volume, 1.0 = 100%.
-    pub volume: f32,
-    pub mute: bool,
-    pub sink: String,
-}
-
-/// One consistent look at outputs, apps and where Refect's playback stream currently sits.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Snapshot {
-    pub outputs: Vec<OutputDevice>,
-    pub apps: Vec<AppStream>,
-    pub playback_sink: Option<String>,
-    /// The system default sink read before Refect re-pointed it at its own sink.
-    pub default_sink: String,
-}
-
 static CHANGES: OnceLock<Arc<AtomicU64>> = OnceLock::new();
 
-/// Listen for PipeWire/Pulse server events (device hotplug, card profiles, sinks, app streams)
-/// in the background and bump a generation counter whenever anything changes. A UI poll can
-/// compare the counter to refresh immediately instead of waiting for a periodic rescan.
+/// Counts audio changes in the background, so a reader knows when to look again.
 pub fn change_watcher() -> Arc<AtomicU64> {
     CHANGES
         .get_or_init(|| {
@@ -98,21 +64,46 @@ fn pactl_json(args: &[&str]) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|e| format!("pactl json: {e}"))
 }
 
-pub fn default_sink() -> String {
-    pactl(&["get-default-sink"]).map(|s| s.trim().to_string()).unwrap_or_default()
+fn unreadable(cause: String) -> String {
+    format!("Could not list outputs and apps: {cause}.")
 }
 
+pub(super) fn unrouted(cause: String) -> String {
+    format!("Could not route system audio through Refect: {cause}.")
+}
+
+/// Repeats a change until the server shows it, because an accepted command may still be lost.
+fn settle(tries: u32, mut change: impl FnMut() -> Result<(), String>) -> Result<(), String> {
+    let mut result = change();
+    for _ in 1..tries {
+        if result.is_ok() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+        result = change();
+    }
+    result
+}
+
+fn read_default_sink() -> Result<String, String> {
+    pactl(&["get-default-sink"]).map(|s| s.trim().to_string())
+}
+
+pub fn default_sink() -> Result<String, String> {
+    read_default_sink().map_err(unreadable)
+}
+
+/// Sets the default output; WirePlumber may need a moment to register a new one.
 pub fn set_default_sink(name: &str) -> Result<(), String> {
-    pactl(&["set-default-sink", name]).map(|_| ())
-}
-
-/// Hardware outputs (ALSA, USB, Bluetooth), never virtual sinks like Refect or Sonus channels.
-pub fn list_outputs() -> Vec<OutputDevice> {
-    snapshot().outputs
+    settle(60, || {
+        pactl(&["set-default-sink", name])?;
+        let sink = read_default_sink()?;
+        if sink == name { Ok(()) } else { Err(format!("the system keeps {sink}")) }
+    })
 }
 
 fn is_hardware_output(name: &str, sink: &Value) -> bool {
-    if name.is_empty() || name == crate::SINK_NAME || name.ends_with(".monitor") {
+    if name.is_empty() || name == SINK_NAME || name.ends_with(".monitor") {
         return false;
     }
     let props = &sink["properties"];
@@ -124,8 +115,7 @@ fn is_hardware_output(name: &str, sink: &Value) -> bool {
         || name.starts_with("bluez_output.")
 }
 
-/// Skip phantom sinks for ports the hardware reports as "not available" (unplugged HDMI/DP,
-/// absent headphone jack). "availability unknown" (for example a built-in speaker) stays usable.
+/// False for a port the hardware reports as unplugged; an unknown one stays usable.
 fn output_available(sink: &Value) -> bool {
     let active = sink["active_port"].as_str().unwrap_or("");
     let Some(ports) = sink["ports"].as_array() else {
@@ -184,21 +174,18 @@ fn clean_app_name(raw: &str) -> String {
     raw.to_string()
 }
 
-/// Real application streams currently connected. Internal virtual channel endpoints (Sonus)
-/// and Refect's own playback/capture streams are skipped.
-pub fn list_apps() -> Vec<AppStream> {
-    snapshot().apps
+/// The hardware outputs, the app streams, and the output Refect plays into.
+pub fn snapshot() -> Result<Snapshot, String> {
+    read_snapshot().map_err(unreadable)
 }
 
-/// Query sinks and app streams in one pass. Returns hardware outputs, real app streams, and
-/// the hardware sink Refect's own playback stream currently plays into (if any).
-pub fn snapshot() -> Snapshot {
-    let sinks = pactl_json(&["list", "sinks"]).ok();
-    let inputs = pactl_json(&["list", "sink-inputs"]).ok();
+fn read_snapshot() -> Result<Snapshot, String> {
+    let sinks = pactl_json(&["list", "sinks"])?;
+    let inputs = pactl_json(&["list", "sink-inputs"])?;
 
     let mut sink_names: HashMap<u32, String> = HashMap::new();
     let mut outputs = Vec::new();
-    if let Some(Value::Array(sinks)) = sinks.as_ref() {
+    if let Value::Array(sinks) = &sinks {
         for sink in sinks {
             let Some(name) = sink["name"].as_str() else { continue };
             if let Some(index) = sink["index"].as_u64() {
@@ -220,7 +207,7 @@ pub fn snapshot() -> Snapshot {
 
     let mut apps = Vec::new();
     let mut playback_sink = None;
-    if let Some(Value::Array(inputs)) = inputs.as_ref() {
+    if let Value::Array(inputs) = &inputs {
         for item in inputs {
             let props = &item["properties"];
             let node = props["node.name"].as_str().unwrap_or("");
@@ -264,37 +251,30 @@ pub fn snapshot() -> Snapshot {
         }
     }
     apps.sort_by_key(|a| a.id);
-    Snapshot { outputs, apps, playback_sink, default_sink: String::new() }
+    Ok(Snapshot { outputs, apps, playback_sink, default_sink: read_default_sink()?, route_error: None })
 }
 
-/// Background maintenance pass: read the snapshot, capture the default sink the user chose,
-/// keep Refect as the system default so new app streams are equalized, and move stray app
-/// streams onto Refect's sink. Runs off the UI thread so the PulseAudio CLI never stalls a frame.
-pub fn sync_snapshot() -> Snapshot {
-    let default_before = default_sink();
-    let mut snap = snapshot();
-    if !default_before.is_empty() && default_before != SINK_NAME {
-        let _ = set_default_sink(SINK_NAME);
-    }
-    let stray: Vec<u32> = snap
-        .apps
-        .iter()
-        .filter(|a| a.sink != SINK_NAME)
-        .map(|a| a.id)
-        .collect();
-    if !stray.is_empty() {
-        let mut moved = false;
-        for id in stray {
-            if move_sink_input(id, SINK_NAME).is_ok() {
-                moved = true;
+/// Reads a snapshot, then makes Refect the default output and moves stray app streams onto it.
+pub fn sync_snapshot() -> Result<Snapshot, String> {
+    let mut snap = snapshot()?;
+    let default = if snap.default_sink == SINK_NAME { Ok(()) } else { set_default_sink(SINK_NAME) };
+    let moved = settle(10, || {
+        let stray: Vec<u32> = snap.apps.iter().filter(|a| a.sink != SINK_NAME).map(|a| a.id).collect();
+        if stray.is_empty() {
+            return Ok(());
+        }
+        let moves: HashMap<u32, Result<(), String>> = stray.into_iter().map(|id| (id, move_sink_input(id, SINK_NAME))).collect();
+        snap.apps = read_snapshot()?.apps;
+        match snap.apps.iter().find(|a| a.sink != SINK_NAME) {
+            None => Ok(()),
+            Some(app) => {
+                let refused = moves.get(&app.id).and_then(|moved| moved.as_ref().err());
+                Err(format!("{}: {}", app.name, refused.map_or("the move did not take effect", String::as_str)))
             }
         }
-        if moved {
-            snap = snapshot();
-        }
-    }
-    snap.default_sink = default_before;
-    snap
+    });
+    snap.route_error = default.and(moved).err().map(unrouted);
+    Ok(snap)
 }
 
 fn volume_of(volume: &Value) -> f32 {
@@ -310,44 +290,32 @@ fn volume_of(volume: &Value) -> f32 {
     if count == 0.0 { 1.0 } else { (sum / count) as f32 }
 }
 
+fn app_failed(cause: String) -> String {
+    format!("Could not change app volume or mute: {cause}.")
+}
+
 pub fn set_app_volume(id: u32, volume: f32) -> Result<(), String> {
     let pct = (volume.clamp(0.0, 1.0) * 100.0).round() as i32;
-    pactl(&["set-sink-input-volume", &id.to_string(), &format!("{pct}%")]).map(|_| ())
+    pactl(&["set-sink-input-volume", &id.to_string(), &format!("{pct}%")]).map(|_| ()).map_err(app_failed)
 }
 
 pub fn set_app_mute(id: u32, mute: bool) -> Result<(), String> {
-    pactl(&["set-sink-input-mute", &id.to_string(), if mute { "1" } else { "0" }]).map(|_| ())
+    pactl(&["set-sink-input-mute", &id.to_string(), if mute { "1" } else { "0" }]).map(|_| ()).map_err(app_failed)
 }
 
 pub fn move_sink_input(id: u32, sink: &str) -> Result<(), String> {
     pactl(&["move-sink-input", &id.to_string(), sink]).map(|_| ())
 }
 
-pub fn playback_input_id() -> Option<u32> {
-    let Ok(Value::Array(inputs)) = pactl_json(&["list", "sink-inputs"]) else {
-        return None;
-    };
-    inputs.iter().find_map(|item| {
-        let node = item["properties"]["node.name"].as_str().unwrap_or("");
-        (node == REFECT_PLAYBACK_NODE).then(|| item["index"].as_u64().map(|v| v as u32)).flatten()
-    })
-}
-
-/// Move Refect's playback stream to another hardware output.
+/// Moves Refect's playback stream to another hardware output.
 pub fn move_playback_to(sink: &str) -> Result<(), String> {
-    let id = playback_input_id().ok_or_else(|| "Refect playback stream is not ready".to_string())?;
-    move_sink_input(id, sink)
-}
-
-/// Route every real app stream to Refect so it passes through the equalizer.
-pub fn route_apps_to_refect() -> usize {
-    let mut moved = 0;
-    for app in list_apps() {
-        if app.sink != crate::SINK_NAME && move_sink_input(app.id, crate::SINK_NAME).is_ok() {
-            moved += 1;
-        }
-    }
-    moved
+    settle(10, || {
+        let inputs = pactl_json(&["list", "sink-inputs"])?;
+        let playback = inputs.as_array().into_iter().flatten().find(|i| i["properties"]["node.name"] == REFECT_PLAYBACK_NODE);
+        let id = playback.and_then(|i| i["index"].as_u64()).ok_or("Refect playback stream is not ready")?;
+        move_sink_input(id as u32, sink)?;
+        if read_snapshot()?.playback_sink.as_deref() == Some(sink) { Ok(()) } else { Err("the move did not take effect".into()) }
+    })
 }
 
 #[cfg(test)]

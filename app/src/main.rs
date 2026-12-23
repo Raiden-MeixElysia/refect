@@ -15,8 +15,8 @@ use prefs::{
     Accent, CornerStyle, Omarchy, Prefs, PresetFilter, PresetSort, TextSize, ThemeMode, UiFont, VizStyle,
 };
 use refect_core::presets::{self, flat, Entry, Group, BANDS};
-use refect_audio::system::{self, AppStream, OutputDevice};
-use refect_audio::{Handle, Status, SINK_NAME, SPECTRUM_BARS};
+use refect_audio::system;
+use refect_audio::{AppStream, Handle, OutputDevice, Status, SINK_NAME, SPECTRUM_BARS};
 use refect_dsp::{response, Band, BandKind, Preset};
 use rune::{AppSpec, FileDialogOptions, FileDialogResult, TextEdit, Tx};
 use std::cell::Cell;
@@ -245,7 +245,7 @@ pub struct Refect {
     /// Last change generation handled by `poll`.
     pub seen_change: u64,
     /// Latest audio snapshots produced off the UI thread by the background sync worker.
-    pub snapshot_rx: Option<std::sync::mpsc::Receiver<system::Snapshot>>,
+    pub snapshot_rx: Option<std::sync::mpsc::Receiver<refect_audio::Snapshot>>,
 }
 
 const ONLINE_CATALOG_BASE: &str =
@@ -511,10 +511,24 @@ impl Refect {
             // new app streams) and otherwise rescans a few times a second.
             let (snap_tx, snap_rx) = std::sync::mpsc::channel();
             s.snapshot_rx = Some(snap_rx);
+            let mut reported: Option<String> = None;
             let _ = std::thread::Builder::new()
                 .name("refect-audio-sync".into())
                 .spawn(move || loop {
-                    let snap = system::sync_snapshot();
+                    let snap = match system::sync_snapshot() {
+                        Ok(snap) => {
+                            if snap.route_error != reported {
+                                reported = snap.route_error.clone();
+                                reported.iter().for_each(|error| eprintln!("{error}"));
+                            }
+                            snap
+                        }
+                        Err(error) => {
+                            eprintln!("{error}");
+                            std::thread::sleep(Duration::from_secs(1));
+                            continue;
+                        }
+                    };
                     if snap_tx.send(snap).is_err() {
                         break;
                     }
@@ -544,8 +558,16 @@ impl Refect {
     fn preview_running(&mut self) {
         self.state = STATE_RUNNING;
         self.underruns = 0;
-        self.outputs = system::list_outputs();
-        let default = system::default_sink();
+        let default = match system::snapshot() {
+            Ok(snap) => {
+                self.outputs = snap.outputs;
+                snap.default_sink
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                String::new()
+            }
+        };
         let device = self
             .outputs
             .iter()

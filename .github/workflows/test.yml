@@ -1,0 +1,39 @@
+name: Test
+
+on:
+  push:
+    branches: [elynsh-rewrite, "ci-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PipeWire and build dependencies
+        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev libpipewire-0.3-dev libxkbcommon-dev pkg-config pipewire pipewire-pulse wireplumber pulseaudio-utils dbus
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build tests
+        run: cargo test --locked -p refect-audio -p refect-core -p refect-dsp -p refect-cli --no-run
+      - name: Check the Rune app
+        run: cargo check --locked -p refect
+      - name: Test against a headless PipeWire session
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/runtime" && mkdir -m 700 "$XDG_RUNTIME_DIR"
+          dbus-run-session -- bash -eu <<'SESSION'
+          pipewire & export REFECT_TEST_PIPEWIRE=$!
+          wireplumber & pipewire-pulse &
+          timeout 20 bash -c 'until pactl info >/dev/null 2>&1; do sleep 0.2; done'
+          for name in speaker hdmi; do
+            pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=$name node.description=$name media.class=Audio/Sink device.class=sound object.linger=true audio.position=[FL FR] }"
+          done
+          timeout 20 bash -c 'until pactl set-default-sink speaker 2>/dev/null; do sleep 0.2; done'
+          pactl list short sinks
+          cargo test --locked -p refect-audio -p refect-core -p refect-dsp -p refect-cli
+          cargo test --locked -p refect-audio --test pipewire -- --ignored system_audio
+          cargo test --locked -p refect-audio --test pipewire -- --ignored a_lost_server
+          SESSION

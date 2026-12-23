@@ -8,7 +8,7 @@ Refect：系统级 10 段参数均衡器。分支 `elynsh-rewrite` 用 NSH 与 E
 - 组件：ELY NSH UI，submodule `vendor/ely`，只读，不改。音频控件优先取 `ely/audio`，其次 `ely/ui`。
 - 主题：`themes/refect.json`。黑、白、灰加一种强调色。
 - 原生代码：Rust。`ext/refect-native` 以 `refect-native` 模块导出给 TSX。
-- 共享 crate：`crates/refect-core`（预设库、设置、状态机，无界面）、`crates/refect-dsp`（滤波与预设格式）、`crates/refect-audio`（音频引擎）、`crates/refect-cli`（命令行）。
+- 共享 crate：`crates/refect-core`（预设库、设置、状态机，无界面）、`crates/refect-dsp`（滤波与预设格式）、`crates/refect-audio`（音频引擎：`engine.rs` 与 `devices.rs` 跨平台，每个平台一个后端目录）、`crates/refect-cli`（命令行）。
 - Rust 工具链由 `rust-toolchain.toml` 固定为 stable，NSH 要求 rustc 1.97 以上。
 - `app/` 是旧的 Rune 界面，T12 删除。
 
@@ -18,7 +18,8 @@ Refect：系统级 10 段参数均衡器。分支 `elynsh-rewrite` 用 NSH 与 E
 - `nsh check`
 - `nsh run`
 - `nsh test`，真实窗口用 `nsh test --target windows`
-- `cargo test -p refect-core -p refect-dsp`
+- `cargo test -p refect-core -p refect-dsp -p refect-audio`
+- Linux 后端由 `.github/workflows/test.yml` 在无头 PipeWire 中测试
 
 ## 界面规则
 

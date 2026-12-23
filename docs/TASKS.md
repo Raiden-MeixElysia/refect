@@ -74,7 +74,7 @@
   - 进程被强制结束后默认输出保持静音，下次启动恢复；见 T13b
   - T4 约束：Windows 没有 `change_watcher`，由调用方定时读取 `sync_snapshot`
 - [!] T3c macOS process tap 后端；CI 构建与单元测试
-  - 三轮复审未过；CI 三平台通过，未解决的 3 条都未修：
+  - 三轮复审未过；CI 三平台通过；前 2 条未修，第 3 条由 T13b 修复：
   - `macos/system.rs` `apart`：应用的音频对象查询持续失败时，已静音的应用会经全局 tap 按原音量播放，快照仍显示静音
   - `macos/mod.rs` `run`：重试只看重建是否成功；若建成后查询持续失败，会不断重建而不报错
   - `macos/hal.rs` `list`、`string`：没有核对返回的大小；列表长度不是 4 的倍数时可能越界写入
@@ -134,17 +134,17 @@
   - 拖动保留按下时的偏移，没动的方向不写回；低通、高通、带通、陷波、全通不用增益，频点固定在零线；点空白处选中最近的频段，沿用旧界面
   - 频谱只在引擎运行时显示，电平不变时不启动动画
   - 频点拖动实时发声；ELY `Fader` 与 `Knob` 只在松手后上报（A14）
-  - ELY 音频组件用 `BypassToggle`；`OutputDevicePicker` 自带设备音量，Refect 没有这项功能，改用 `DropdownMenu`；`ParametricEq`、`GraphicEq` 见 A4、A11
+  - ELY 音频组件用 `BypassToggle`；`OutputDevicePicker` 自带设备音量，Refect 没有这项功能，改用下拉菜单（T8 起是 `src/menu.tsx`）；`ParametricEq`、`GraphicEq` 见 A4、A11
   - 本机真实窗口与真实声音：深色、浅色、应用静音往返已看图；100 Hz 与 5 kHz 单音落在对应刻度；测试与截图用 `test/Demo.tsx` 的固定数据
   - 自动跟随系统输出的开关归 T8 的输出菜单；曲线形变归 T9；窄窗口归 T10
   - CI run 51282128584 三平台通过；未测：Linux 与 macOS 的窗口、多输出实际切换、低采样率设备、启动失败的真实路径
   - 未解决（第 3 轮复审）：
     1. `session.ts` `send`：设音量返回成功但回读未变时，仍会继续解除静音，应用可能以原音量播放
     2. `session.ts` `send`：命令返回成功但实际未生效时，控件回滚，界面不显示原因
-    3. `session.ts` `failed`：所有控件订阅同一个信号，一个命令失败会重建其他应用的音量控件与输出菜单，打断拖动
+    3. `session.ts` `failed`：各应用的音量控件订阅同一个失败信号，一个命令失败会重建其他应用的音量控件，打断拖动
     4. `equalizer.tsx` `Apps`：应用开始或停止播放时整个列表重建，打断正在进行的拖动
 - [!] T6 预设：侧栏、搜索、预设库、OPRA 在线目录、新建、导入导出
-  - ELY `PresetBrowser` 与 `EqualizerPresets` 不用：前者要先选再按键载入，后者没有搜索；两者都不标当前与已改动的预设，也不支持悬停预览（T9）。改用 ELY `SearchField`、`TextField`、`Button`、`AlertDialog` 与 NSH 虚拟列表
+  - ELY `PresetBrowser` 与 `EqualizerPresets` 不用：前者要先选再按键载入，后者没有搜索；两者都不标已改动的预设，也不支持悬停预览（T9）。改用 ELY `TextField`、`Button`、`Dialog`、`src/search.tsx`（T13c）与 NSH 虚拟列表
   - 在线目录在 `ext/refect-native/src/catalog.rs`，不进 `refect-core`，命令行不带网络依赖；下载在后台线程，保存由会话线程做；索引留在 Rust，界面按 Show 100 more 每次多取 100 条
   - 索引解析通过后才写缓存；旧版先写缓存再解析，坏数据会覆盖好缓存。条目不合格式时整份拒绝并报错，旧版静默跳过
   - 下载失败时用缓存并说明；没有缓存则报错并可重试
@@ -171,7 +171,7 @@
     1. `presets.tsx`、`commands.rs`：删除确认不比对 `catalog_id`；确认期间同一文件被改写为同名的用户预设，仍会被删除
     2. `state.rs` `rescan`：文件消失后草稿没有清除；另一个预设复用该文件名时会载入旧草稿
     3. `state.rs` `save_as`：另存后 `opened` 不变，原本针对旧预设的延迟改动会落到新预设上
-    4. `curve.tsx`、`session.ts`：拖动频点时每次移动都重取 `opened`；拖动期间外部切换预设，会改到新预设
+    4. `curve.tsx`、`session.ts`：拖动频点时每次移动都重取 `opened`；拖动期间外部切换预设，会改到新预设。T9 已修，有回归测试
     5. `session.ts`、`catalog.rs`：在线安装不排队；两个同名条目先下载完的占用原名
     6. `presets.tsx`：标题栏操作的错误只按命令名记录，另一个预设的成功会清除它
     7. `commands.rs` `add`：校验前先 `trim`，首尾的控制字符会被接受
@@ -301,9 +301,10 @@
   - 引擎启动完成前，存在的输出只记下，第一条通路直接打开它，不存在的立即报错；等待期间选择有变就重建；此时退出不等音频线程，它在授权之后不会接管声音，也不动其他引擎的应用音量
   - 前提：`AudioDeviceStart` 不等授权，等待只发生在 `AudioDeviceCreateIOProcID`；依据是 CI 在允许与拒绝两种状态下都直接返回，用户刚回答的那一刻没有测过。若前提不成立，退出仍会卡住
   - 已知：等待授权时在同一进程内重启会话，旧通路的 tap 与聚合设备要到用户回答后才释放
-  - 实测（Mac mini，授权未回答）：命令 20 ms 内应答，输出可选，再次 `refect-cli open` 正常，退出约 0.2 秒；未测：回答授权之后的切换与声音，需要有人在这台 Mac 上点允许
+  - 实测（Mac mini）：`nsh package --target macos --sign -` 产出 `Refect.app`，临时签名，未公证；下述实测打开的就是它；release workflow 的 macOS 打包作业没有跑完过
+  - 实测（授权未回答）：命令 20 ms 内应答，输出可选，再次 `refect-cli open` 正常，退出约 0.2 秒；未测：回答授权之后的切换与声音，需要有人在这台 Mac 上点允许
   - 已修：宽 780 时「Apps」区域切掉第二个应用的静音按钮；曲线一行的最小高度由 200 改为 216 pt。三个以上应用时该区域内滚动
-  - V5：`ely/audio` 只用上 `BypassToggle`，推子、旋钮、音量、下拉来自 `ely/ui`；其余见 A4、A11、T5、T6。`HeadroomIndicator` 不用：自带 LED 条、数码管与标签，与界面规则冲突，削波表也不是旧版功能
+  - V5：`ely/audio` 只用上 `BypassToggle`，推子、旋钮、音量与滤波类型下拉来自 `ely/ui`，输出与选项菜单是 `src/menu.tsx`；其余见 A4、A11、T5、T6。`HeadroomIndicator` 不用：自带 LED 条、数码管与标签，与界面规则冲突，削波表也不是旧版功能
   - V7：六张截图的中性色占 96.8% 到 99.9%；设置页的其他颜色是主题色样
   - V10：除 `plugins/othmane.refect/`（与上游 `b1e68a5` 相同：`Body.qml` 1016 行，`cInk` 没有引用，有多行注释）外，都符合；`autoeq_data.rs` 是生成文件，保留来源与许可两行
   - CI 汇总（run 51389316890，本条最终代码）：Linux 与 Windows 通过；macOS 没有分到机器，一步未执行；上一版（run 51378322102）排队 3 次也一样
@@ -325,13 +326,16 @@
   - 移植：Omarchy 面板的两个 QML 文件与上游相同；外观 JSON 增加 `accent_soft`、`accent_wash`、`accent_line`，透明度与上游相同；面板不读 `accent_wash`，保留它是为了与上游的 JSON 一致
   - 移植：点放大镜即可输入。ELY 的 `SearchField` 没有聚焦接口，组件库只读，改用 `src/search.tsx`，外观照旧；重拍的手册截图逐字节不变
   - 不移植：光标闪烁由系统输入框负责
-  - 上游的主要改动是旧窗口的整体缩放，新应用没有：`user_scale` 只放大文字，侧栏与控件尺寸不变。NSH 0.10.1 的整窗缩放（`set_ui_scale`）只对嵌入方开放，`setFontScale` 不改长度，ELY 控件尺寸写死在 Rust 里；新窗口没有缩放入口，这个值来自旧设置或控制通道的 `settings` 命令
+  - 上游的主要改动是旧窗口的整体缩放，新应用没有：`user_scale` 只放大文字，侧栏与控件尺寸不变。NSH 0.10.1 的整窗缩放（`set_ui_scale`）只对嵌入方开放，`setFontScale` 不改长度，ELY 控件尺寸写死在 Rust 里；旧主界面背景的强调色光晕也没有，界面规则禁止渐变；新窗口没有缩放入口，`user_scale` 来自旧设置或控制通道的 `settings` 命令
   - 文档：README 与 ARCHITECTURE 取本分支；PLUGIN 与 THEMES 用作者原文，删去不再成立的光晕一句，离线配色与栏图标颜色两处由 writer 改写
   - 界面测试 60 项全过，含新增的「点放大镜后输入、Escape 清空」
   - 上游插件原有、未改的两处，写进 PR：主按钮用 `accent_text` 配半透明强调色底，按 Vercel 浅色主题的色值算对比度约 1.14:1；点 Open Refect 后，`open` 的应答会覆盖完整状态，栏图标在下次刷新前丢失主题色。都是读代码得出，没有在 Omarchy 上看过
-  - Rust：`refect-core` 与 `refect-cli` 测试通过，含新增的三个颜色；合并后的三平台 CI 在提交后运行
+  - Rust：`refect-core` 与 `refect-cli` 测试通过，含新增的三个颜色；合并提交 `6ad0bc9` 的 CI（run 51403712340）：Linux 与 Windows 通过，macOS 没有分到机器
+  - 读代码得出，未复现：macOS 控制通道的套接字在 `/tmp`，同机其他用户可以抢先占用路径，使 Refect 不启动音频，或冒充应用回答 CLI
   - 未测：新面板在 Omarchy 上的真实画面；`plugin-bar.png` 是上游旧图，上游没有更新它
-- [ ] T14 终审通过后，从 fork 的 `elynsh-rewrite` 向 `wixisse/refect` 的 `main` 开 PR；标题与正文由 writer 写，不加署名
+- [!] T14 终审通过后，从 fork 的 `elynsh-rewrite` 向 `wixisse/refect` 的 `main` 开 PR；标题与正文由 writer 写，不加署名
+  - 已开：https://github.com/wixisse/refect/pull/1
+  - 第 3 轮复审仍有 2 条，都是正文措辞：`XDG_CONFIG_HOME` 指向 `~/.config` 时不需要移动预设；下拉菜单并非都来自 `ely/ui`。writer 已改，改后没有再复审
 
 ## 验收
 

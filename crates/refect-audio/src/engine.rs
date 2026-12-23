@@ -4,7 +4,7 @@ use realfft::num_complex::Complex;
 use realfft::{RealFftPlanner, RealToComplex};
 use refect_dsp::{Band, BandKind, Biquad, MAX_BANDS, Preset, SAMPLE_RATE};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 pub const CHANNELS: usize = 2;
 /// Bars in the output spectrum.
@@ -23,6 +23,10 @@ pub struct Status {
     pub state: u32,
     pub error: Option<String>,
     pub underruns: u64,
+}
+
+pub(crate) fn failed(what: &str, cause: impl std::fmt::Display) -> String {
+    format!("Audio engine failed: {what}: {cause}.")
 }
 
 pub(crate) struct BandShared {
@@ -148,13 +152,35 @@ impl Shared {
         self.state.store(2, Release);
     }
 
+    /// Captured frames that wait for playback.
+    #[cfg(windows)]
+    pub(crate) fn queued(&self) -> usize {
+        self.ring().len
+    }
+
+    /// Drops the oldest captured frames until `frames` are left.
+    #[cfg(windows)]
+    pub(crate) fn trim(&self, frames: usize) {
+        let mut ring = self.ring();
+        let extra = ring.len.saturating_sub(frames);
+        ring.r = (ring.r + extra) % ring.cap;
+        ring.len -= extra;
+    }
+
     /// Queues a captured block for playback.
     pub(crate) fn capture(&self, l: &[f32], r: &[f32]) {
         self.in_frames.fetch_add(l.len() as u64, Relaxed);
         self.in_peak.store(peak(l, r).to_bits(), Relaxed);
-        if let Ok(mut ring) = self.ring.lock() {
-            ring.push(l, r);
-        }
+        self.ring().push(l, r);
+    }
+
+    fn ring(&self) -> MutexGuard<'_, Ring> {
+        self.ring.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Counts one audible gap.
+    pub(crate) fn underrun(&self) {
+        self.underruns.fetch_add(1, Relaxed);
     }
 }
 
@@ -225,7 +251,7 @@ pub struct Levels {
 
 /// Equalizes captured audio for the playback stream.
 pub(crate) struct Processor {
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     seen: u32,
     bypass: bool,
     preamp: f32,
@@ -253,14 +279,26 @@ impl Processor {
         }
     }
 
-    /// Fills `l` and `r` with the next equalized block.
-    pub(crate) fn play(&mut self, frames: usize) {
+    /// Fills `l` and `r` with the next equalized block; false when captured audio ran out.
+    pub(crate) fn play(&mut self, frames: usize) -> bool {
         self.l.resize(frames, 0.0);
         self.r.resize(frames, 0.0);
-        let filled = self.shared.ring.lock().map_or(0, |mut ring| ring.pop(&mut self.l, &mut self.r));
-        if filled < frames {
-            self.shared.underruns.fetch_add(1, Relaxed);
-        }
+        let filled = self.shared.ring().pop(&mut self.l, &mut self.r);
+        self.finish();
+        filled == frames
+    }
+
+    /// Fills `l` and `r` with what the filters still hold, and leaves the queue alone.
+    #[cfg(windows)]
+    pub(crate) fn rest(&mut self, frames: usize) {
+        self.l.clear();
+        self.l.resize(frames, 0.0);
+        self.r.clear();
+        self.r.resize(frames, 0.0);
+        self.finish();
+    }
+
+    fn finish(&mut self) {
         if self.shared.version.load(Acquire) != self.seen {
             self.reload();
         }
@@ -482,7 +520,7 @@ mod tests {
             let shared = Arc::new(Shared::new());
             let mut processor = Processor::new(shared.clone());
             shared.spectrum[10].store(1f32.to_bits(), Relaxed);
-            (0..8192 / frames).for_each(|_| processor.play(frames));
+            (0..8192 / frames).for_each(|_| _ = processor.play(frames));
             shared.spectrum()[10]
         };
         assert!((after_silence(256) - after_silence(2048)).abs() < 1e-3);

@@ -1,5 +1,10 @@
 //! Outputs and app streams, as every backend reports them.
 
+use std::thread;
+use std::time::Duration;
+
+pub(crate) const NO_OUTPUT: &str = "No audio output device available.";
+
 /// A physical or Bluetooth output the equalized stream can play into.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutputDevice {
@@ -31,6 +36,31 @@ pub struct Snapshot {
     pub default_sink: String,
     /// Why an app still plays around Refect.
     pub route_error: Option<String>,
+}
+
+pub(crate) fn unreadable(cause: impl std::fmt::Display) -> String {
+    format!("Could not list outputs and apps: {cause}.")
+}
+
+pub(crate) fn unrouted(cause: String) -> String {
+    format!("Could not route system audio through Refect: {cause}.")
+}
+
+pub(crate) fn app_failed(cause: impl std::fmt::Display) -> String {
+    format!("Could not change app volume or mute: {cause}.")
+}
+
+/// Repeats a change until the system shows it, because an accepted command may still be lost.
+pub(crate) fn settle<T>(tries: u32, mut change: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let mut result = change();
+    for _ in 1..tries {
+        if result.is_ok() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+        result = change();
+    }
+    result
 }
 
 /// The output to play into: the system's choice while `follow` is on, else `current` while it exists.

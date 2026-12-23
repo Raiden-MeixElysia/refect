@@ -1,7 +1,7 @@
 //! Outputs, app streams and routing, through PipeWire's PulseAudio commands.
 
 use super::SINK_NAME;
-use crate::devices::{AppStream, OutputDevice, Snapshot};
+use crate::devices::{AppStream, OutputDevice, Snapshot, app_failed, settle, unreadable, unrouted};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
@@ -62,27 +62,6 @@ fn pactl_json(args: &[&str]) -> Result<Value, String> {
     full.extend_from_slice(args);
     let text = pactl(&full)?;
     serde_json::from_str(&text).map_err(|e| format!("pactl json: {e}"))
-}
-
-fn unreadable(cause: String) -> String {
-    format!("Could not list outputs and apps: {cause}.")
-}
-
-pub(super) fn unrouted(cause: String) -> String {
-    format!("Could not route system audio through Refect: {cause}.")
-}
-
-/// Repeats a change until the server shows it, because an accepted command may still be lost.
-fn settle(tries: u32, mut change: impl FnMut() -> Result<(), String>) -> Result<(), String> {
-    let mut result = change();
-    for _ in 1..tries {
-        if result.is_ok() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(50));
-        result = change();
-    }
-    result
 }
 
 fn read_default_sink() -> Result<String, String> {
@@ -288,10 +267,6 @@ fn volume_of(volume: &Value) -> f32 {
         }
     }
     if count == 0.0 { 1.0 } else { (sum / count) as f32 }
-}
-
-fn app_failed(cause: String) -> String {
-    format!("Could not change app volume or mute: {cause}.")
 }
 
 pub fn set_app_volume(id: u32, volume: f32) -> Result<(), String> {

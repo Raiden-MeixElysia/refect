@@ -2,8 +2,8 @@
 
 pub mod system;
 
-use crate::devices::next_output;
-use crate::engine::{BLOCK, CHANNELS, Processor, Shared};
+use crate::devices::{NO_OUTPUT, next_output, unrouted};
+use crate::engine::{BLOCK, CHANNELS, Processor, Shared, failed};
 use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
@@ -101,10 +101,6 @@ impl Drop for Handle {
     }
 }
 
-fn failed(what: &str, cause: impl std::fmt::Display) -> String {
-    format!("Audio engine failed: {what}: {cause}.")
-}
-
 /// Ends the main loop once, with the reason; `Ok` is a requested stop.
 #[derive(Clone)]
 struct End {
@@ -121,7 +117,7 @@ impl End {
 
 fn run(shared: &Arc<Shared>, device: String, stopped: pw::channel::Receiver<()>) -> Result<(), String> {
     if device.is_empty() {
-        return Err("No audio output device available.".into());
+        return Err(NO_OUTPUT.into());
     }
     pw::init();
     let mainloop = pw::main_loop::MainLoopRc::new(None).map_err(|e| failed("main loop", e))?;
@@ -154,7 +150,7 @@ fn run(shared: &Arc<Shared>, device: String, stopped: pw::channel::Receiver<()>)
         return ended;
     }
 
-    system::set_default_sink(SINK_NAME).map_err(system::unrouted)?;
+    system::set_default_sink(SINK_NAME).map_err(unrouted)?;
 
     let pod = format_pod();
 
@@ -236,7 +232,9 @@ fn run(shared: &Arc<Shared>, device: String, stopped: pw::channel::Receiver<()>)
             if frames == 0 {
                 return;
             }
-            data.play(frames);
+            if !data.play(frames) {
+                data.shared.underrun();
+            }
             let (left, right) = datas.split_at_mut(1);
             write_plane(&mut left[0], &data.l);
             write_plane(&mut right[0], &data.r);

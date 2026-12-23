@@ -3179,6 +3179,7 @@ dependencies = [
  "realfft",
  "refect-dsp",
  "serde_json",
+ "windows",
 ]
 
 [[package]]

@@ -37,3 +37,13 @@ jobs:
           cargo test --locked -p refect-audio --test pipewire -- --ignored system_audio
           cargo test --locked -p refect-audio --test pipewire -- --ignored a_lost_server
           SESSION
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --locked -p refect-audio -p refect-core -p refect-dsp

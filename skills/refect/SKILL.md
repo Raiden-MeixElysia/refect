@@ -102,7 +102,7 @@ refect-cli delete "Bass lift"
    - 4–8 kHz: sibilance/harshness; narrow cuts at 5–7 kHz.
    - 8–16 kHz: air; shelf boosts ≤3 dB.
 3. Use `bell` for narrow fixes, shelves for broad tonal balance, and leave unused bands `off`.
-4. Keep total boost modest and set preamp to the negative of the combined response curve's peak (not a single band's gain, since bands run in series and overlapping boosts add). `refect-cli auto-preamp on` sets preamp to the negative of the 20 Hz–20 kHz curve peak (down to -24 dB) and follows later edits; it keeps the curve peak at or below 0 dB but does not guarantee every signal avoids clipping. A manual `refect-cli preamp` takes over again.
+4. Keep total boost modest and set preamp to the negative of the combined response curve's peak (not a single band's gain, since bands run in series and overlapping boosts add). `refect-cli auto-preamp on` sets preamp to the negative of the 20 Hz–20 kHz curve peak, floored at -24 dB, and follows later edits. If overlapping boosts exceed 24 dB, the curve peak stays above 0 dB even at -24 dB, and auto-preamp does not guarantee every signal avoids clipping. A manual `refect-cli preamp` takes over again.
 5. Save with a descriptive name and verify with `refect-cli status` plus listening.
 
 AutoEQ presets already include their own preamp; import them rather than retyping curves.

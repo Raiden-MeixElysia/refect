@@ -1,7 +1,19 @@
-import { open, test } from "nsh/test";
+import { type App, open, test } from "nsh/test";
 
 const wide = { width: 1360, height: 820 } as const;
 const DEMOS = { light: "./test/Demo.tsx", dark: "./test/Dark.tsx" };
+
+/** Opens the library once it holds the catalog as it is online now; the bundled presets alone prove nothing. */
+async function openLibrary(app: App) {
+  await app.press("LIBRARY");
+  await app.type("label:Search library", "moondrop");
+  await app.waitFor("Community", { timeout: 40_000 });
+  const stale = app.texts().find((text) => text.startsWith("Could not"));
+  if (stale) throw new Error(`the catalog is not the one online: ${stale}`);
+  await app.press("BACK");
+  await app.press("LIBRARY");
+  await app.waitFor("Sennheiser HD 650");
+}
 
 for (const colorScheme of ["light", "dark"] as const) {
   test(`equalizer ${colorScheme}`, async () => {
@@ -28,8 +40,7 @@ test("a new preset", async () => {
 
 test("the library", async () => {
   const app = await open("./test/Demo.tsx", wide);
-  await app.press("LIBRARY");
-  await app.waitFor("Sennheiser HD 650", { timeout: 40_000 });
+  await openLibrary(app);
   await app.screenshot("shots/library.png");
 });
 
@@ -85,8 +96,7 @@ test("the manual's settings picture", async () => {
 
 test("the manual's library picture", async () => {
   const app = await open(DEMOS.dark, wide);
-  await app.press("LIBRARY");
-  await app.waitFor("Sennheiser HD 650");
+  await openLibrary(app);
   await app.screenshot("docs/images/catalog.png");
 });
 

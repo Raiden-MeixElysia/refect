@@ -619,14 +619,17 @@ mod tests {
         })
     }
 
-    const OMARCHY_DIR: &str = "refect-omarchy-live";
+    /// Names the folder that the test below made for the one it starts.
+    const OMARCHY_DIR: &str = "REFECT_TEST_OMARCHY_DIR";
 
     #[test]
     fn the_look_follows_omarchy_while_its_theme_changes_leaves_and_returns() {
-        let dir = std::env::temp_dir().join(format!("{OMARCHY_DIR}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("refect-omarchy-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap());
         child.args(["--exact", "session::tests::omarchy_changes_reach_the_look", "--ignored"]);
-        let output = child.env("XDG_STATE_HOME", &dir).env("HOME", &dir).output().unwrap();
+        let output = child.env(OMARCHY_DIR, &dir).env("XDG_STATE_HOME", &dir).env("HOME", &dir).output().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
         let said = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&output.stderr));
     }
@@ -634,11 +637,11 @@ mod tests {
     #[test]
     #[ignore = "needs the environment the test above gives it"]
     fn omarchy_changes_reach_the_look() {
-        let dir = PathBuf::from(std::env::var_os("XDG_STATE_HOME").unwrap());
-        assert!(dir.to_string_lossy().contains(OMARCHY_DIR));
+        let Some(dir) = std::env::var_os(OMARCHY_DIR).map(PathBuf::from) else { return };
         let colors = dir.join("omarchy/current/theme/colors.toml");
         std::fs::create_dir_all(colors.parent().unwrap()).unwrap();
         let write = |color: &str| std::fs::write(&colors, format!("background = \"{color}\"")).unwrap();
+        std::fs::File::create_new(&colors).expect("the folder holds a theme already");
         write("#101418");
         let mut s = session("omarchy");
         s.state.change_settings(|settings| settings.theme = ThemeMode::Omarchy).unwrap();
@@ -665,7 +668,6 @@ mod tests {
             assert!(view.status().1.contains("\"error\":null"));
             events.send(Event::Stop).unwrap();
         });
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

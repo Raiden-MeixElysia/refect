@@ -71,19 +71,35 @@ fn alone() -> MutexGuard<'static, ()> {
 }
 
 /// Puts the output's own mute back, however the test ends.
-struct Unmuted(IAudioEndpointVolume, bool);
+struct KeptMute(IAudioEndpointVolume, bool);
 
-impl Unmuted {
-    fn begin(volume: IAudioEndpointVolume) -> Unmuted {
+impl KeptMute {
+    fn of(volume: IAudioEndpointVolume) -> KeptMute {
         let was_muted = muted(&volume);
-        unsafe { volume.SetMute(false, std::ptr::null()).unwrap() };
-        Unmuted(volume, was_muted)
+        KeptMute(volume, was_muted)
+    }
+
+    /// Also takes the mute off until then.
+    fn off(volume: IAudioEndpointVolume) -> KeptMute {
+        let kept = KeptMute::of(volume);
+        unsafe { kept.0.SetMute(false, std::ptr::null()).unwrap() };
+        kept
     }
 }
 
-impl Drop for Unmuted {
+impl Drop for KeptMute {
     fn drop(&mut self) {
         check(unsafe { self.0.SetMute(self.1, std::ptr::null()) }.map_err(|e| e.to_string()));
+    }
+}
+
+/// Unmutes what a killed engine left muted, by its list in this folder, however the test ends.
+struct LeftMuted(PathBuf);
+
+impl Drop for LeftMuted {
+    fn drop(&mut self) {
+        let ids = std::fs::read_to_string(self.0.join("refect/silenced.txt")).map_err(|e| e.to_string());
+        check(ids.map(|ids| ids.lines().for_each(|id| check(unsafe { volume_of(id).SetMute(false, std::ptr::null()) }.map_err(|e| e.to_string())))));
     }
 }
 
@@ -142,7 +158,15 @@ fn gain(engine: &Handle) -> f32 {
     20.0 * (output / input).log10()
 }
 
-/// Runs `an_engine_of_its_own` as `role` in a new process that keeps its list of muted outputs in `dir`.
+/// Takes the mute off every output, the default one first, and gives their ids.
+fn all_unmuted() -> (Vec<String>, Vec<KeptMute>) {
+    let snapshot = system::snapshot().unwrap();
+    let ids: Vec<_> = std::iter::once(snapshot.default_sink).chain(snapshot.outputs.into_iter().map(|o| o.name)).collect();
+    let outputs = ids.iter().map(|id| KeptMute::off(volume_of(id))).collect();
+    (ids, outputs)
+}
+
+/// Runs `an_engine_of_its_own` as `role` in a new process that keeps its list of muted outputs in `dir`, not in the user's.
 fn engine_process(role: &str, dir: &Path) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.args(["--exact", "an_engine_of_its_own", "--ignored", "--nocapture"]).env(ROLE, role).env("LOCALAPPDATA", dir);
@@ -152,7 +176,8 @@ fn engine_process(role: &str, dir: &Path) -> Command {
 fn run_engine(role: &str, dir: &Path) {
     let output = engine_process(role, dir).output().unwrap();
     let said = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&output.stderr));
+    println!("{said}{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success() && said.contains("1 passed"));
 }
 
 fn empty_dir(name: &str) -> PathBuf {
@@ -169,6 +194,9 @@ fn empty_dir(name: &str) -> PathBuf {
 fn an_engine_of_its_own() {
     let Ok(role) = std::env::var(ROLE) else { return };
     let _com = Com::enter();
+    if role == "listen" {
+        return listen();
+    }
     let engine = Handle::spawn();
     wait_for("the engine", || engine.status().state != 0);
     assert_eq!(engine.status().state, 1, "{:?}", engine.status());
@@ -180,6 +208,7 @@ fn an_engine_of_its_own() {
             let captured = std::fs::read_to_string(&list).unwrap();
             std::fs::write(&list, format!("{captured}\n{output}")).unwrap();
             let volume = volume_of(&output);
+            let _kept = KeptMute::of(volume.clone());
             unsafe { volume.SetMute(true, std::ptr::null()).unwrap() };
             engine.set_device(&output).unwrap();
             assert!(!muted(&volume), "Refect plays into an output it left muted");
@@ -194,8 +223,10 @@ fn an_engine_of_its_own() {
 fn an_output_left_muted_by_a_crash_is_unmuted_by_the_next_run() {
     let _alone = alone();
     let _com = Com::enter();
-    let output = Unmuted::begin(default_volume());
+    let (_, outputs) = all_unmuted();
+    let output = &outputs[0];
     let dir = empty_dir("crash");
+    let _left = LeftMuted(dir.clone());
     let crashing = Player(engine_process("crash", &dir).spawn().unwrap());
     wait_for("the engine to mute", || muted(&output.0));
     drop(crashing);
@@ -209,11 +240,8 @@ fn an_output_left_muted_by_a_crash_is_unmuted_by_the_next_run() {
 fn refect_never_plays_into_an_output_it_left_muted() {
     let _alone = alone();
     let _com = Com::enter();
-    let _default = Unmuted::begin(default_volume());
-    let snapshot = system::snapshot().unwrap();
-    let guards: Vec<_> = snapshot.outputs.iter().map(|o| Unmuted::begin(volume_of(&o.name))).collect();
+    let (ids, guards) = all_unmuted();
     let dir = empty_dir("target");
-    let ids: Vec<_> = snapshot.outputs.iter().map(|o| o.name.as_str()).collect();
     std::fs::write(dir.join("refect/silenced.txt"), ids.join("\n")).unwrap();
     for output in &guards {
         unsafe { output.0.SetMute(true, std::ptr::null()).unwrap() };
@@ -227,11 +255,14 @@ fn refect_never_plays_into_an_output_it_left_muted() {
 #[ignore = "mutes the default output and plays a tone"]
 fn system_audio_is_equalized_bypassed_and_controlled_per_app() {
     let _alone = alone();
-    let _com = Com::enter();
+    run_engine("listen", &empty_dir("listen"));
+}
+
+fn listen() {
     let before = system::snapshot().unwrap();
     println!("{before:#?}");
     let volume = default_volume();
-    let was_muted = muted(&volume);
+    let kept = KeptMute::of(volume.clone());
     let engine = Handle::spawn();
     wait_for("the engine", || engine.status().state != 0);
     assert_eq!(engine.status().state, 1, "{:?}", engine.status());
@@ -277,5 +308,5 @@ fn system_audio_is_equalized_bypassed_and_controlled_per_app() {
     drop(restore);
     drop(player);
     drop(engine);
-    assert_eq!(muted(&volume), was_muted);
+    assert_eq!(muted(&volume), kept.1);
 }

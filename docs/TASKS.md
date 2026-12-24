@@ -460,7 +460,7 @@
   - 对照：在同一台 Mac 上重新打包 `8843a90`，引擎也停在 `starting`、同一个 `AudioDeviceCreateIOProcID`，而它更早时到过 `running`；说明旧代码现在也会这样，两版在授权正常的实机上是否都能进入 `running` 没有比较过
   - 最终的音频源码（`crates/refect-audio/src`、`crates/refect-dsp/src`）与 `e1d0302` 相同；CI run 51463408925 的 macOS 作业在授权后的虚拟机上通过了均衡、旁路、应用音量的真实声音测试，以及拒绝授权的测试
   - 第 3 轮复审剩 2 条，归 T21c：对照实验的结论写得过宽；漏记上面这次 CI
-- [ ] T21c T21b 第 3 轮剩下的 2 条：更正 PR 正文 macOS 一格
+- [x] T21c T21b 第 3 轮剩下的 2 条：更正 PR 正文 macOS 一格
 
 ## 验收
 

@@ -53,10 +53,10 @@ fn default_volume() -> IAudioEndpointVolume {
     }
 }
 
-fn volume_of(id: &str) -> IAudioEndpointVolume {
+fn volume_of(id: &str) -> windows::core::Result<IAudioEndpointVolume> {
     unsafe {
-        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
-        devices.GetDevice(&HSTRING::from(id)).unwrap().Activate(CLSCTX_ALL, None).unwrap()
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        devices.GetDevice(&HSTRING::from(id))?.Activate(CLSCTX_ALL, None)
     }
 }
 
@@ -98,8 +98,11 @@ struct LeftMuted(PathBuf);
 
 impl Drop for LeftMuted {
     fn drop(&mut self) {
+        let unmute = |id: &str| volume_of(id).and_then(|volume| unsafe { volume.SetMute(false, std::ptr::null()) });
         let ids = std::fs::read_to_string(self.0.join("refect/silenced.txt")).map_err(|e| e.to_string());
-        check(ids.map(|ids| ids.lines().for_each(|id| check(unsafe { volume_of(id).SetMute(false, std::ptr::null()) }.map_err(|e| e.to_string())))));
+        // One that fails does not keep the others muted.
+        let failed = ids.map(|ids| ids.lines().filter_map(|id| unmute(id).err().map(|e| format!("{id}: {e}"))).collect::<Vec<_>>());
+        check(failed.and_then(|failed| if failed.is_empty() { Ok(()) } else { Err(failed.join("; ")) }));
     }
 }
 
@@ -162,7 +165,7 @@ fn gain(engine: &Handle) -> f32 {
 fn all_unmuted() -> (Vec<String>, Vec<KeptMute>) {
     let snapshot = system::snapshot().unwrap();
     let ids: Vec<_> = std::iter::once(snapshot.default_sink).chain(snapshot.outputs.into_iter().map(|o| o.name)).collect();
-    let outputs = ids.iter().map(|id| KeptMute::off(volume_of(id))).collect();
+    let outputs = ids.iter().map(|id| KeptMute::off(volume_of(id).unwrap())).collect();
     (ids, outputs)
 }
 
@@ -207,14 +210,14 @@ fn an_engine_of_its_own() {
             let list = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("refect/silenced.txt");
             let captured = std::fs::read_to_string(&list).unwrap();
             std::fs::write(&list, format!("{captured}\n{output}")).unwrap();
-            let volume = volume_of(&output);
+            let volume = volume_of(&output).unwrap();
             let _kept = KeptMute::of(volume.clone());
             unsafe { volume.SetMute(true, std::ptr::null()).unwrap() };
             engine.set_device(&output).unwrap();
             assert!(!muted(&volume), "Refect plays into an output it left muted");
             assert_eq!(std::fs::read_to_string(&list).unwrap(), captured);
         }
-        _ => assert!(!muted(&volume_of(&engine.device()))),
+        _ => assert!(!muted(&volume_of(&engine.device()).unwrap())),
     }
 }
 
